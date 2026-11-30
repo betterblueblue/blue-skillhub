@@ -201,6 +201,8 @@ h2 + p:not(.section-lead) { color: var(--muted); }
 /* ============ 正文元素 ============ */
 p { margin-bottom: 14px; }
 strong { color: var(--fg); font-weight: 600; }
+code { background: var(--surface-2); color: var(--fg); padding: 1px 6px; border-radius: 5px; font-family: var(--font-mono); font-size: .86em; }
+.tone-gray code { background: var(--bg); border: 1px solid var(--border); }
 h2 + p:not(.band):not(.section-lead) { color: var(--muted); }
 
 ul { list-style: none; margin: 14px 0; }
@@ -463,14 +465,14 @@ td.mono, .mono { font-family: var(--font-mono); font-size: .8rem; color: var(--f
   <div class="inner">
     <a class="brand" href="#top"><span class="name">言镜<small>WordMirror</small></span></a>
     <nav class="nav-links" aria-label="档案章节">
-      <a href="#sec-portrait">我是谁</a>
+      <a href="#sec-portrait">你是谁</a>
       <a href="#sec-lines">那几条线</a>
-      <a href="#sec-promises">说过·未落地</a>
+      <a href="#sec-promises">说话算数</a>
       <a href="#sec-insights">你没看见的</a>
-      <a href="#sec-ai-eyes">AI 眼里的我</a>
+      <a href="#sec-ai-eyes">AI 眼里的你</a>
       <a href="#sec-wrapped">这几个月</a>
     </nav>
-    <a class="nav-cta" href="#sec-promises"><i aria-hidden="true">↗</i>本地档案</a>
+    <a class="nav-cta" href="ai-eyes.html"><i aria-hidden="true">↗</i>沉浸故事版</a>
   </div>
 </header>
 
@@ -515,7 +517,8 @@ __RAIL__
     var pos = window.scrollY + window.innerHeight * 0.42;
     var idx = 0;
     secs.forEach(function(s, i){ if (s && s.getBoundingClientRect().top + window.scrollY <= pos) idx = i; });
-    links.forEach(function(a, i){ if (i === idx) a.setAttribute('aria-current','true'); else a.removeAttribute('aria-current'); });
+    var targetHref = '#' + ids[idx];
+    links.forEach(function(a){ if (a.getAttribute('href') === targetHref) a.setAttribute('aria-current','true'); else a.removeAttribute('aria-current'); });
   }
   var ticking = false;
   window.addEventListener('scroll', function(){

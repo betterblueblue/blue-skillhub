@@ -144,7 +144,8 @@ def _existing_ids(col):
 
 
 def query(q, top=15):
-    if not _deps_ok() or not os.path.isdir(INDEX_DIR):
+    # 先判索引目录是否存在，避免未建索引时平白 import chromadb/torch 耗时十余秒
+    if not os.path.isdir(INDEX_DIR) or not _deps_ok():
         return None
     try:
         col = _open_collection()

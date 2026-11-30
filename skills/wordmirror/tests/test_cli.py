@@ -132,6 +132,19 @@ class WmCliTest(unittest.TestCase):
         run(['progress', 'start'], self.env)  # 新一轮清空
         self.assertIn('下一步：detect', run(['progress'], self.env).stdout)
 
+    def test_promise_done_custom_closed_date(self):
+        """补录历史收线承诺支持 --date 指定真实关闭日期，不强制写操作当天。"""
+        r_add = subprocess.run([sys.executable, WM, 'promise', 'add', '发内测版', '--date', '2026-07-25'],
+                               capture_output=True, text=True, env=self.env, cwd=self.root)
+        self.assertEqual(r_add.returncode, 0, r_add.stderr)
+        r_done = subprocess.run([sys.executable, WM, 'promise', 'done', '内测版', '--date', '2026-08-29'],
+                                capture_output=True, text=True, env=self.env, cwd=self.root)
+        self.assertEqual(r_done.returncode, 0, r_done.stderr)
+        p = os.path.join(self.root, 'data', 'promises.jsonl')
+        rows = [json.loads(l) for l in open(p, encoding='utf-8') if l.strip()]
+        self.assertEqual(rows[0]['status'], 'closed')
+        self.assertEqual(rows[0]['closed_date'], '2026-08-29')
+
 
 if __name__ == '__main__':
     unittest.main()

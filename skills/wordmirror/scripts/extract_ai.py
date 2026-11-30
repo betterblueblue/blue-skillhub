@@ -183,6 +183,7 @@ def ex_pi(out):
     for path in glob.glob(os.path.join(H, '.pi', 'agent', 'sessions', '*', '*.jsonl')):
         f += 1
         proj = os.path.basename(os.path.dirname(path))
+        sid = os.path.splitext(os.path.basename(path))[0]
         with open(path, encoding='utf-8', errors='replace') as _fh:
             for line in _fh:
                 try: o = json.loads(line)
@@ -196,7 +197,7 @@ def ex_pi(out):
                         texts.append(part.get('text',''))
                 m = '\n'.join(texts).strip()
                 if len(m) > 30:
-                    n += write(out, 'pi', d2s(o.get('timestamp','')), proj, str(o.get('id','')), m)
+                    n += write(out, 'pi', d2s(o.get('timestamp','')), proj, sid, m)
     rec('pi', n, f)
 
 def ex_atomcode(out):

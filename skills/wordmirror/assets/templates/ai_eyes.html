@@ -338,9 +338,9 @@ const storyScrub = fn => story && story.scrubs.push(fn);
   const yr = d0.getFullYear() !== d1.getFullYear() || d1.getFullYear() !== new Date().getFullYear();
   const md = d => `${yr ? d.getFullYear() + ' 年 ' : ''}${d.getMonth() + 1} 月 ${d.getDate()} 日`;
   $('#m-lede').textContent = `${md(d0)}到 ${md(d1)}这 ${days} 天，你对 AI 说的话拼成了镜子里这个人：头顶是你在想的事，嘴边是口头禅，胸口是惦记着还没下文的，两边肩膀上是你最常让 AI 干的活。`;
-  const top = D.phrases.slice(0, 3);
+  const top = (D.phrases && D.phrases.length ? D.phrases : D.phrases_raw || []).slice(0, 3);
   $('#m-foot').innerHTML = [`<div><b>${fmt(D.total)}</b>句话</div>`, `<div><b>${D.agents.length}</b>个 AI 听过</div>`,
-    `<div><b>「${esc(top[0].text)}」</b>说了 ${top[0].n} 次</div>`].join('');
+    top[0] ? `<div><b>「${esc(top[0].text)}」</b>说了 ${top[0].n} 次</div>` : ''].filter(Boolean).join('');
 
   const cvs = $('#gl'), box = $('#glass');
   const gl = cvs.getContext('webgl', {premultipliedAlpha: false, antialias: true, preserveDrawingBuffer: true});
@@ -349,18 +349,19 @@ const storyScrub = fn => story && story.scrubs.push(fn);
   const words = document.createElement('canvas'), mask = document.createElement('canvas'), maskU = document.createElement('canvas');
   const wx = words.getContext('2d'), mx = mask.getContext('2d', {willReadFrequently: true}), mux = maskU.getContext('2d');
   let W = 0, H = 0, cells = [], ripples = [], t0 = performance.now(), mouse = [.5, .4], silC = null, scrollP = 0, clearedAll = false, sweep = -1, fogHold = false, fogHoldP = 0;
-  // 人像分四块，每块只放一类原话；某一类没有数据时退回随机原话，不留空洞
+  // 人像分四块，每块只放一类原话；优先用 Agent 按分区精选的 mirror_zones，缺省回退数据驱动
   const fill = D.mirror.map(q => ({t: q.t, d: q.d, a: q.a}));
+  const mz = D.mirror_zones || {};
   const Z = {
     think: {label: '在想的事', sub: '那几条线里说过的话', hsl: [205, 45, 86], at: [.38, .28],
-            items: D.lines.flatMap(l => l.facts.map(f => ({t: f.q, d: f.d, a: l.name})))},
+            items: (mz.think && mz.think.length ? mz.think : D.lines.flatMap(l => l.facts.map(f => ({t: f.q, d: f.d, a: l.name}))))},
     mouth: {label: '挂在嘴边的', sub: '口头禅', hsl: [40, 92, 70], glow: '#ffcf7a', at: [.6, .46],
-            items: D.phrases.map(p => ({t: p.text, d: `说了 ${p.n} 次`, a: `最近一次是 ${fd(p.last)}`}))},
+            items: (mz.mouth && mz.mouth.length ? mz.mouth : D.phrases.map(p => ({t: p.text, d: `说了 ${p.n} 次`, a: `最近一次是 ${fd(p.last)}`})))},
     heart: {label: '惦记着的', sub: '说过要做、还没下文', hsl: [10, 88, 72], at: [.46, .78],
-            items: D.promises.map(p => ({t: p.text, d: p.d, a: `${p.days} 天前说的`}))
-              .concat(D.lines.filter(l => l.kind === 'stalled').flatMap(l => l.facts.map(f => ({t: f.q, d: f.d, a: l.name}))))},
+            items: (mz.heart && mz.heart.length ? mz.heart : D.promises.map(p => ({t: p.text, d: p.d, a: `${p.days} 天前说的`}))
+              .concat(D.lines.filter(l => l.kind === 'stalled').flatMap(l => l.facts.map(f => ({t: f.q, d: f.d, a: l.name})))))},
     hands: {label: '手上常干的', sub: '最常让 AI 干的活', hsl: [160, 50, 66], at: [.86, .86],
-            items: (D.hands || []).map(h => ({t: h.text, d: `让 AI 做过 ${h.n} 次`, a: ''}))},
+            items: (mz.hands && mz.hands.length ? mz.hands : (D.hands || []).map(h => ({t: h.text, d: `让 AI 做过 ${h.n} 次`, a: ''})))},
   };
   Object.values(Z).forEach(z => { if (!z.items.length) z.items = fill; });
   const zoneAt = (nx, ny) => ny < .61 ? (ny < .4 ? 'think' : 'mouth') : (nx < .27 || nx > .73 ? 'hands' : 'heart');
@@ -571,10 +572,26 @@ const storyScrub = fn => story && story.scrubs.push(fn);
   $('#wx-title').textContent = `被 ta 使唤的 AI 们（${A.length}）`;
   const q = t => `「${t}」`, one = t => t.length === 2 ? '这两个字' : '这句';
   const ini = n => { const w = n.trim().split(/\s+/); return w.length > 1 ? w.map(x => x[0]).join('').slice(0, 2).toUpperCase() : n.slice(0, 2); };
-  // 台词只用：AI 名字、句数、一句话字数、口头禅。每句带 fact 作依据，页面上悬停可见
+  const findAgent = name => {
+    if (!name) return A[0] || {agent: 'AI', h: 215, logo: ''};
+    const low = String(name).toLowerCase().replace(/[\s\-_]+/g, '');
+    const hit = A.find(a => a.agent.toLowerCase().replace(/[\s\-_]+/g, '') === low || (a.id && a.id.toLowerCase().replace(/[\s\-_]+/g, '') === low));
+    return hit || {agent: String(name), h: hues[Math.abs(low.length * 3) % hues.length], logo: ''};
+  };
+  // 台词优先读取 Agent 定制剧本（D.group_chat），缺省时回退到基于真实统计的内置模板
   function script(){
     const L = [], ai = (a, text, fact) => L.push({k: 'ai', a, text, fact});
     const sys = (text, fact = '') => L.push({k: 'sys', text, fact});
+    if (Array.isArray(D.group_chat) && D.group_chat.length){
+      D.group_chat.forEach(item => {
+        if (!item || !item.text) return;
+        const k = item.kind || item.k || 'ai';
+        if (k === 'sys') sys(item.text, item.fact || '');
+        else if (k === 'me') L.push({k: 'me', text: item.text, fact: item.fact || ''});
+        else ai(findAgent(item.agent), item.text, item.fact || '');
+      });
+      if (L.length) return L;
+    }
     if (!A.length) return L;
     const top = A[0], byMed = [...A].sort((x, y) => x.median - y.median), short = byMed[0], long = byMed[byMed.length - 1], last = A[A.length - 1];
     sys(`${top.agent} 邀请 ${A.slice(1).map(a => a.agent).join('、') || '自己'} 加入了群聊`);

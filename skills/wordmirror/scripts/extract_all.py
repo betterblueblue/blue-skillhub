@@ -21,26 +21,42 @@ BOILER_PREFIX = (
     '[Your previous response had no visible output',  # 无输出时的系统重试提示
     '这个会话即将结束',  # 会话收尾的交接文档提示，非用户原话
     'Please continue and',  # 系统续写提示
+    'Delegated task node:',  # T3 Code / 编排器自动回传的子代理结果通知，非用户原话
+    '[Pasted text',  # Claude Code 粘贴占位符
 )
 
-# 注入块（system-reminder / cb_summary / subagent 通知等）：从句子中间剥掉
+# 注入块（系统指令/运行时元信息/子代理通知/粘贴占位符）：从消息中间剥掉
 _INJECT_RE = re.compile(
     r'<system-reminder>.*?</system-reminder>'
     r'|<cb_summary>.*?</cb_summary>'
     r'|<subagent_notification>.*?</subagent_notification>'
-    r'|<in-app-browser-context>.*?</in-app-browser-context>',
+    r'|<in-app-browser-context>.*?</in-app-browser-context>'
+    r'|<t3_code_instructions>.*?</t3_code_instructions>'
+    r'|<runtime_info>.*?</runtime_info>'
+    r'|<workspace_folders>.*?</workspace_folders>'
+    r'|<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>'
+    r'|<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>'
+    r'|\[Pasted text #\d+[^\]]*\]',
     re.S,
 )
+_USER_REQ_INNER_RE = re.compile(r'<user_request>\s*(.*?)\s*</user_request>', re.S)
 
 # 纯工具/系统噪声：命中就整条丢
 NOISE_MARKERS = (
     'TodoWrite tool hasn\'t been used',
     'Background subagent',
     '# Open Design charter',
+    'Delegated task node:',
 )
 
 def clean(m):
     m = m.strip()
+    if not m: return None
+    # T3 Code 等外壳包裹了 <user_request> 时，先提取内层真正的用户输入
+    um = _USER_REQ_INNER_RE.search(m)
+    if um:
+        m = um.group(1).strip()
+    m = _INJECT_RE.sub(' ', m).strip()
     if not m: return None
     for key in ('## My request for Codex:', '## My request for Qoder:'):
         if key in m:
@@ -53,8 +69,6 @@ def clean(m):
     if re.match(r'^\[\d+\] (tool|assistant)', m): return None
     if re.match(r'^<[\w-]+[ >]', m): return None
     if m.startswith('# Instructions (read first)'): return None
-    m = _INJECT_RE.sub(' ', m).strip()
-    if not m: return None
     for k in NOISE_MARKERS:
         if k in m: return None
     m2 = re.sub(r'^\[\$[\w-]+\]\([^)]*\)\s*', '', m)
@@ -273,6 +287,7 @@ def ex_pi(out):
     for path in glob.glob(os.path.join(H, '.pi', 'agent', 'sessions', '*', '*.jsonl')):
         f += 1
         proj = os.path.basename(os.path.dirname(path))
+        sid = os.path.splitext(os.path.basename(path))[0]
         with open(path, encoding='utf-8', errors='replace') as _fh:
             for line in _fh:
                 try: o = json.loads(line)
@@ -284,7 +299,7 @@ def ex_pi(out):
                 for part in msg.get('content', []):
                     if isinstance(part, dict) and part.get('type') == 'text':
                         texts.append(part.get('text',''))
-                n += write(out, 'pi', d2s(o.get('timestamp','')), proj, str(o.get('id','')), clean('\n'.join(texts)))
+                n += write(out, 'pi', d2s(o.get('timestamp','')), proj, sid, clean('\n'.join(texts)))
     rec('pi', n, f)
 
 def ex_atomcode(out):

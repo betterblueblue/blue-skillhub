@@ -1,29 +1,28 @@
 # -*- coding: utf-8 -*-
-"""照见候选提取器（mirror 的机器部分，只产候选，AI 按 mirror-protocol 筛选定稿）。
+"""照见候选提取器（只产高信噪比线索，由 Agent 核实原话后筛选定稿）。
 
-SOP 第 3 步的机器部分：把散落在语料/欠账/写回里的"事实落差"粗筛成候选，
-写 data/materials_insights.json。LLM 只做筛选 + 话术（见 references/mirror-protocol.md）。
+五类候选（全部给出客观数据与带日期原话，结论权归用户）：
+  say_do         说了没做：open 承诺 >30 天未再提，或语料中 30 天前的个人承诺候选无后续推进
+  flip           前后转向：同一主题生命周期内出现前期投入/肯定 vs 后期否定/改向/搁置（跨越 >=14 天）
+  word_drift     表达漂移：基于个人高频短语，按每百句频次归一化对比最近月 vs 此前基线月（排除话量膨胀假阳性）
+  attention_gap  注意力落差：前期高投入主题突然冷却，或活跃度出现断崖切换
+  agent_contrast 跨工具反差：同一人在不同主力 AI 上字数/提问/口吻差异显著
 
-三类候选（只粗筛、宁多勿漏，AI 再筛）：
-  say_do     说了没做：open 欠账 >30 天，且之后没再提
-  flip       前后说法并排：同一 topic 最早/最新相隔 >30 天（是否矛盾交给 AI）
-  word_drift 词频漂移：最近两个有数据的月，本月>=10 且本月/上月>=2 的词
-
-（"反复提没下文"不在这里产——它归 references/distill-report-protocol.md 的 noticed.md（04 页），由 AI 读语料自己归纳）
-
-容错：语料不存在/为空 → 打印一句正常退出，不 crash；promises 缺失 → 只跳过对应类型。
-
-输出: data/materials_insights.json —— list[{id, type, fact, evidence:[{date,msg,src}], confidence}]
+输出: data/materials_insights.json
 """
-import json, re, collections, os, datetime, sys
+import collections
+import datetime
+import json
+import os
+import re
+import sys
 
 import _common as common
+
 DATA = common.DATA
-BS = chr(92)
 TODAY = datetime.date.today()
 TODAY8 = TODAY.strftime('%Y%m%d')
 
-# ---- 容错：语料不存在/为空 → 正常退出（不 crash，ingest 照常继续）----
 _cdp = os.path.join(DATA, 'corpus_dedup.jsonl')
 rows, skipped = common.read_jsonl(_cdp)
 if not rows:
@@ -31,17 +30,21 @@ if not rows:
     sys.exit(0)
 if skipped:
     print('警告：语料中有 %d 行坏行已跳过。' % skipped)
+rows = [r for r in rows if r.get('msg') and common.valid_date(r.get('date', ''))]
 rows.sort(key=lambda r: r['date'])
+if not rows:
+    print('照见候选跳过（没有带有效日期的语料行）。')
+    sys.exit(0)
 
-# kw() 用统一过滤词表（_common.FUNC_WORDS：功能词 + 高频虚词/动作单字），让 say_do 只留真正的实体词（项目/主题/专有词）
+# 以语料最新日期作为基准日，兼容历史数据与离线回放
+REF_DATE = datetime.date.fromisoformat(rows[-1]['date'])
 FUNC = set(common.FUNC_WORDS)
 
+
 def kw(text):
-    """从一句话里抽'实体词'候选：以功能单字为切分界，剩下的连续片段作为关键词。
-    中文无空格，不能用 [\\u4e00-\\u9fff]+ 整段抓——那样会把功能字粘进实体词
-    （如「把项目C 做完并上线」会被抓成「把项目C」「做完并上线」），later 检查会漏匹配。"""
+    """抽实体关键词，避开功能字粘连。"""
     seps = ('的了吗呢吧把给跟和与及或但而并只才又最太真挺还有点一下你我这那是说有'
-            '干弄整来去到在上下，。！？、；：""''（）()…~·|/\\ ')
+            '干弄整来去到在上下，。！？、；：\u201c\u201d\u2018\u2019"\'（）()…~·|/\\ ')
     parts = re.split(r'[' + re.escape(seps) + r']+', text)
     out = []
     for p in parts:
@@ -51,147 +54,219 @@ def kw(text):
     if not out:
         flat = re.sub(r'\s+', '', text)
         out = [flat[:6]] if flat else []
-    # 去重保序
     return list(dict.fromkeys(out))
 
-# ---- 输入：两层 promises + 写回（都容忍缺失）----
-prom_files = {}  # path -> rows
+
+# ---- 输入：两层 promises + 写回 ----
+prom_files = {}
 g = os.path.join(DATA, 'promises.jsonl')
 proj = os.path.join(os.getcwd(), '.wordmirror', 'promises.jsonl')
 for p in [g, proj]:
     if os.path.exists(p):
-        plist = []
-        for l in open(p, encoding='utf-8'):
-            l = l.strip()
-            if not l:
-                continue
-            try:
-                plist.append(json.loads(l))
-            except Exception:
-                continue
+        plist, _ = common.read_jsonl(p)
         prom_files[p] = plist
 
-wbs = []
-_wbp = os.path.join(DATA, 'user_writebacks.jsonl')
-if os.path.exists(_wbp):
-    for l in open(_wbp, encoding='utf-8'):
-        l = l.strip()
-        if not l:
-            continue
-        try:
-            wbs.append(json.loads(l))
-        except Exception:
-            continue
+wbs, _ = common.read_jsonl(os.path.join(DATA, 'user_writebacks.jsonl'))
+
 
 def _promise_tag(p):
     return 'promise:全局' if os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(g)) else 'promise:项目'
 
+
 cands = []
 seq = 0
+
+
 def emit(type_, fact, evidence, confidence):
     global seq
     seq += 1
-    cands.append({'id': 'gap-%s-%d' % (TODAY8, seq), 'type': type_,
-                  'fact': fact, 'evidence': evidence, 'confidence': confidence})
+    cands.append({
+        'id': 'gap-%s-%d' % (TODAY8, seq),
+        'type': type_,
+        'fact': fact,
+        'evidence': evidence,
+        'confidence': confidence,
+    })
 
-# ---- 1. say_do：说了没做 ----
-if prom_files:
-    for p, plist in prom_files.items():
-        tag = _promise_tag(p)
-        for o in plist:
-            if o.get('status') != 'open':
-                continue
-            d = o.get('date', '')
-            if not d:
-                continue
-            try:
-                age = (TODAY - datetime.date.fromisoformat(d)).days
-            except Exception:
-                continue
-            if age <= 30:
-                continue
-            text = o.get('text', '')
-            if not text:
-                continue
-            kws = kw(text)
-            # 之后（欠账日期之后）是否还有提到这些词的记录（语料 + 写回都算"再提"）
-            later = any(r['date'] > d and any(k in r.get('msg', '') for k in kws) for r in rows) \
-                or any(w.get('date', '') > d and any(k in w.get('msg', '') for k in kws) for w in wbs)
-            if later:
-                continue
-            emit('say_do', '你 %s 月说要做「%s」，之后没再提。' % (d[:7], text[:40]),
-                 [{'date': d, 'msg': text, 'src': tag}], 'high')
 
-# ---- topic 聚合（flip 用）----
+# ---- 1. say_do：账本欠账 + 语料内个人承诺候选（解决首次初始化 promises 为空导致 0 候选的鸡生蛋问题）----
+seen_saydo = set()
+for p, plist in prom_files.items():
+    tag = _promise_tag(p)
+    for o in plist:
+        if o.get('status') != 'open':
+            continue
+        d = o.get('date', '')
+        if not common.valid_date(d):
+            continue
+        age = (REF_DATE - datetime.date.fromisoformat(d)).days
+        if age <= 30:
+            continue
+        text = o.get('text', '')
+        if not text:
+            continue
+        kws = kw(text)
+        later = any(r['date'] > d and any(k in r.get('msg', '') for k in kws) for r in rows) \
+            or any(w.get('date', '') > d and any(k in w.get('msg', '') for k in kws) for w in wbs)
+        if later:
+            continue
+        seen_saydo.add(text[:20])
+        emit('say_do', '%s 说要做「%s」，之后 %d 天再没提过。' % (d, text[:40], age),
+             [{'date': d, 'msg': text, 'src': tag}], 'high')
+
+# 补充：扫描 materials_decisions.json 的个人承诺候选（首次初始化时尤其有用）
+dec_p = os.path.join(DATA, 'materials_decisions.json')
+if os.path.exists(dec_p):
+    try:
+        dec_obj = json.load(open(dec_p, encoding='utf-8'))
+        commits = dec_obj.get('commitments', []) if isinstance(dec_obj, dict) else []
+    except Exception:
+        commits = []
+    for c in commits:
+        d = c.get('date', '')
+        txt = c.get('text', '')
+        if not common.valid_date(d) or not txt or txt[:20] in seen_saydo:
+            continue
+        age = (REF_DATE - datetime.date.fromisoformat(d)).days
+        if age <= 30:
+            continue
+        kws = kw(txt)
+        if not kws:
+            continue
+        # 若 30 天内仍有提及则说明还在推进，不报沉默落差
+        cutoff_30 = (REF_DATE - datetime.timedelta(days=30)).isoformat()
+        recent_hit = any(r['date'] >= cutoff_30 and any(k in r.get('msg', '') for k in kws) for r in rows)
+        if recent_hit:
+            continue
+        seen_saydo.add(txt[:20])
+        emit('say_do', '%s 曾说「%s」，最近 30 天未见继续推进的记录。' % (d, txt[:45]),
+             [{'date': d, 'msg': txt, 'src': 'corpus'}], 'mid')
+        if len([x for x in cands if x['type'] == 'say_do']) >= 8:
+            break
+
+# ---- 2. flip：跨全时段立场/方向转向（不再只盯首尾两条 + 排除日常连接词）----
+POS_RE = re.compile(r'(决定|准备|打算|开始做|必须|一定|重点|优先|用.{1,10}做|值得|看好|继续推)')
+NEG_RE = re.compile(r'(改主意|推翻|反悔|重新考虑|撤回|取消|彻底放弃|放弃了|算了不|不做了|不再做|'
+                    r'砍掉|停掉|换回|改用|换成|走不通|没必要|不值得|还是别|先暂停|弃坑)')
+
 by_topic = collections.defaultdict(list)
 for r in rows:
-    by_topic[common.topic(r)].append(r)
+    t = common.topic(r)
+    if t != '(none)' and not common.is_paste_or_code(r.get('msg', '')):
+        by_topic[t].append(r)
 
-# ---- 3. flip：前后说法并排（不判断是否矛盾，但只在端点消息有转折/否定信号时才产）----
-# 窄触发：不窄触发的话，每个正常推进的 topic（≥2 条、跨度 >30 天）都产一条"最早 vs 最新"，
-# 绝大多数是噪声（用户只是持续在做），AI 每次筛得累。端点消息里出现转折/否定词才产。
-FLIP_MARKERS = ('改主意', '推翻', '反悔', '重新考虑', '撤回', '取消', '放弃', '不要', '算了',
-                '不再', '不做了', '别做', '别用', '换成', '改用', '改成', '但是', '不过',
-                '其实', '反而', '然而', '变卦')
 for t, rs in by_topic.items():
-    if t in ('(none)', ''):
+    if len(rs) < 3:
         continue
-    rs = [r for r in rs if r.get('date')]
-    if len(rs) < 2:
+    pos_hits = [r for r in rs if POS_RE.search(r['msg']) and len(r['msg']) <= 180]
+    neg_hits = [r for r in rs if NEG_RE.search(r['msg']) and len(r['msg']) <= 180]
+    if not pos_hits or not neg_hits:
         continue
-    rs.sort(key=lambda r: r['date'])
-    try:
-        diff = (datetime.date.fromisoformat(rs[-1]['date']) - datetime.date.fromisoformat(rs[0]['date'])).days
-    except Exception:
-        continue
-    if diff <= 30:
-        continue
-    first_msg, last_msg = rs[0].get('msg', ''), rs[-1].get('msg', '')
-    if not any(m in first_msg or m in last_msg for m in FLIP_MARKERS):
-        continue
-    emit('flip', '「%s」最早（%s）与最新（%s）的说法并排如下，是否矛盾由你判断。' % (t, rs[0]['date'], rs[-1]['date']),
-         [{'date': rs[0]['date'], 'msg': first_msg[:150], 'src': 'corpus'},
-          {'date': rs[-1]['date'], 'msg': last_msg[:150], 'src': 'corpus'}], 'mid')
+    # 找跨度 >=14 天的一组“前肯定/推进 → 后转向/放弃”，或“前放弃 → 后重拾”
+    best_pair = None
+    for p_r in pos_hits[:6]:
+        for n_r in reversed(neg_hits[-6:]):
+            d1 = datetime.date.fromisoformat(p_r['date'])
+            d2 = datetime.date.fromisoformat(n_r['date'])
+            gap = abs((d2 - d1).days)
+            if gap >= 14:
+                pair = (p_r, n_r) if p_r['date'] <= n_r['date'] else (n_r, p_r)
+                best_pair = (gap, pair)
+                break
+        if best_pair:
+            break
+    if best_pair:
+        _, (r1, r2) = best_pair
+        emit('flip', '主题「%s」在 %s 与 %s 之间出现明显转向线索（请回查上下文核实）。' % (t, r1['date'], r2['date']),
+             [{'date': r1['date'], 'msg': r1['msg'][:140], 'src': 'corpus'},
+              {'date': r2['date'], 'msg': r2['msg'][:140], 'src': 'corpus'}], 'mid')
 
-# ---- 4. word_drift：词频漂移 ----
-def load_words():
-    wf_p = os.path.join(DATA, 'stats_wordfreq.json')
-    if os.path.exists(wf_p):
-        try:
-            wf = json.load(open(wf_p, encoding='utf-8'))
-            if isinstance(wf, dict) and wf:
-                return list(wf.keys())
-        except Exception:
-            pass
-    return list(common.WORDS)
-
-words = load_words()
-month_map = collections.defaultdict(collections.Counter)  # month -> {word: count}
-for r in rows:
-    if not r.get('date'):
-        continue
-    m = r['date'][:7]
-    msg = r.get('msg', '')
-    for w in words:
-        c = msg.count(w)
-        if c:
-            month_map[m][w] += c
-months = sorted(month_map)
+# ---- 3. word_drift：归一化表达漂移（按每百句频次对比，消除话量膨胀假阳性）----
+month_totals = collections.Counter(r['date'][:7] for r in rows)
+months = [m for m, n in sorted(month_totals.items()) if n >= 15]
 if len(months) >= 2:
     cur_m, prev_m = months[-1], months[-2]
-    for w, cur_n in month_map[cur_m].items():
-        if cur_n < 10:
-            continue
-        prev_n = month_map[prev_m].get(w, 0)
-        # 漂移两分支：①上月有词且本月≥上月2倍；②上月 0 次、本月骤增（≥10）——后者信号更强，别漏
-        if not ((prev_n > 0 and cur_n / prev_n >= 2) or (prev_n == 0 and cur_n >= 10)):
-            continue
-        ev = [{'date': r['date'], 'msg': r.get('msg', '')[:100], 'src': 'corpus'}
-              for r in rows if r.get('date', '').startswith(cur_m) and w in r.get('msg', '')][:2]
-        emit('word_drift', '「%s」这个月 %d 次，上月 %d 次。' % (w, cur_n, prev_n), ev, 'mid')
+    cur_total, prev_total = month_totals[cur_m], month_totals[prev_m]
+    # 词表来源：优先使用用户本人高频表达指纹，补充少量决策/情绪信号词
+    fp_p = os.path.join(DATA, 'stats_fingerprint.json')
+    target_phrases = []
+    if os.path.exists(fp_p):
+        try:
+            fp = json.load(open(fp_p, encoding='utf-8'))
+            target_phrases = [p['phrase'] for p in fp.get('personal_phrases', [])[:25]]
+        except Exception:
+            pass
+    for extra in ('放弃', '算了', '决定', '重构', '复盘', '纠结', '测试', '上线', '说人话'):
+        if extra not in target_phrases:
+            target_phrases.append(extra)
 
-json.dump(cands, open(os.path.join(DATA, 'materials_insights.json'), 'w', encoding='utf-8'),
-          ensure_ascii=False, indent=1)
+    cur_rows = [r for r in rows if r['date'].startswith(cur_m) and not common.is_paste_or_code(r['msg'])]
+    prev_rows = [r for r in rows if r['date'].startswith(prev_m) and not common.is_paste_or_code(r['msg'])]
+    for w in target_phrases:
+        cur_n = sum(1 for r in cur_rows if w in r['msg'])
+        prev_n = sum(1 for r in prev_rows if w in r['msg'])
+        cur_rate = 100.0 * cur_n / max(1, cur_total)
+        prev_rate = 100.0 * prev_n / max(1, prev_total)
+        # 显著升温：本月至少 5 句且每百句频次 >= 上月 2 倍（或上月为 0）
+        if cur_n >= 5 and ((prev_rate > 0 and cur_rate / prev_rate >= 2.0) or (prev_n == 0 and cur_rate >= 3.0)):
+            ev = [{'date': r['date'], 'msg': r['msg'][:110], 'src': 'corpus'}
+                  for r in cur_rows if w in r['msg']][:2]
+            emit('word_drift',
+                 '「%s」在 %s 出现密度升至 %.1f 次/百句（%d 次），上月 %s 为 %.1f 次/百句（%d 次）。' % (
+                     w, cur_m, cur_rate, cur_n, prev_m, prev_rate, prev_n),
+                 ev, 'mid')
+
+# ---- 4. attention_gap：全历史峰谷冷却（任意曾高占比主题在近期断崖冷却或归零，不再只盯最后两月）----
+if len(months) >= 2:
+    cur_m = months[-1]
+    topic_by_month = collections.defaultdict(collections.Counter)
+    for r in rows:
+        t = common.topic(r)
+        if t != '(none)':
+            topic_by_month[t][r['date'][:7]] += 1
+    for t, mc in topic_by_month.items():
+        # 找该主题在历史非最近月里的峰值月
+        hist = [(m, n, 100.0 * n / max(1, month_totals[m])) for m, n in mc.items() if m < cur_m]
+        if not hist:
+            continue
+        peak_m, peak_n, peak_share = max(hist, key=lambda x: (x[1], x[2]))
+        cur_n = mc.get(cur_m, 0)
+        if peak_n >= 10 and peak_share >= 15.0 and cur_n <= max(1, peak_n * 0.1):
+            t_rows = [r for r in rows if common.topic(r) == t and not common.is_paste_or_code(r['msg'])]
+            ev = [{'date': r['date'], 'msg': r['msg'][:120], 'src': 'corpus'} for r in t_rows[-2:]]
+            emit('attention_gap',
+                 '「%s」在峰值月 %s 占了你 %.0f%% 的对话（%d 条），到 %s 降到了 %d 条。' % (
+                     t, peak_m, peak_share, peak_n, cur_m, cur_n),
+                 ev, 'mid')
+
+# ---- 5. agent_contrast：不同主力工具上的显著说话反差 ----
+ag_p = os.path.join(DATA, 'stats_agents.json')
+if os.path.exists(ag_p):
+    try:
+        ag = json.load(open(ag_p, encoding='utf-8'))
+        mains = [(k, v) for k, v in ag.items() if v.get('msgs', 0) >= 15]
+        if len(mains) >= 2:
+            mains.sort(key=lambda kv: kv[1].get('median_len', 0))
+            short_a, long_a = mains[0], mains[-1]
+            sm = max(1, short_a[1].get('median_len', 1))
+            lm = long_a[1].get('median_len', 1)
+            if lm / sm >= 2.2:
+                s_ex = next((r for r in rows if r['agent'] == short_a[0] and common.is_clean_utterance(r['msg'])), None)
+                l_ex = next((r for r in rows if r['agent'] == long_a[0] and common.is_clean_utterance(r['msg']) and len(r['msg']) >= lm * 0.7), None)
+                ev = []
+                if s_ex:
+                    ev.append({'date': s_ex['date'], 'msg': s_ex['msg'][:120], 'src': short_a[0]})
+                if l_ex:
+                    ev.append({'date': l_ex['date'], 'msg': l_ex['msg'][:120], 'src': long_a[0]})
+                emit('agent_contrast',
+                     '你在 %s 中位每句 %.0f 字，到了 %s 拉长到 %.0f 字（约 %.1f 倍）。' % (
+                         short_a[0], sm, long_a[0], lm, lm / sm),
+                     ev, 'mid')
+    except Exception:
+        pass
+
+with open(os.path.join(DATA, 'materials_insights.json'), 'w', encoding='utf-8') as f:
+    json.dump(cands, f, ensure_ascii=False, indent=1)
 print('照见候选:', len(cands), '条')
 for c in cands[:10]:
     print('  [%s/%s] %s' % (c['type'], c['confidence'], c['fact']))

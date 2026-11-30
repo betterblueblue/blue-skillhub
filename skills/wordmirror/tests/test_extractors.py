@@ -80,7 +80,8 @@ class ExtractorSmokeTest(unittest.TestCase):
         p = os.path.join(self._tmp, '.pi', 'agent', 'sessions', 'projD', 'sess.jsonl')
         write_file(p, '{"type":"message","message":{"role":"user","content":[{"type":"text","text":"你好"}]},"id":"m1","timestamp":1754000000}\n')
         rows = run(self._tmp, extract_all.ex_pi)
-        self._expect(rows, 'pi', '你好')
+        r = self._expect(rows, 'pi', '你好')
+        self.assertEqual(r.get('sid'), 'sess')
 
     def test_atomcode(self):
         p = os.path.join(self._tmp, '.atomcode', 'datalog', 'projE', '2026-08-01.jsonl')
@@ -119,15 +120,32 @@ class ExtractorSmokeTest(unittest.TestCase):
         self.assertTrue([r for r in rows if r.get('agent') == 'codex' and '这是AI给你的一段完整正式回复正文' in r.get('msg', '')])
 
     def test_empty_home_no_crash(self):
-        """空 HOME：每个用户/AI 提取器都应干净跳过（0 条、不异常）——含 SQLite/zstd 的 cursor/zcode/dsh。"""
-        for fn in extract_all.ALL:
-            buf = io.StringIO()
-            extract_all.H = self._tmp
-            fn(buf)  # 不应抛异常
-        for fn in extract_ai.ALL:
-            buf = io.StringIO()
-            extract_ai.H = self._tmp
-            fn(buf)
+        """空 HOME：每个用户/AI 提取器都应干净跳过（0 条、不异常）——含 SQLite/zstd 的 cursor/zcode/dsh。
+        必须同时隔离 APPDATA / LOCALAPPDATA，防止 Windows 上误扫宿主机真实 Cursor/Devin 数据库。"""
+        old_appdata = os.environ.get('APPDATA')
+        old_local = os.environ.get('LOCALAPPDATA')
+        os.environ['APPDATA'] = os.path.join(self._tmp, 'AppData', 'Roaming')
+        os.environ['LOCALAPPDATA'] = os.path.join(self._tmp, 'AppData', 'Local')
+        try:
+            for fn in extract_all.ALL:
+                buf = io.StringIO()
+                extract_all.H = self._tmp
+                fn(buf)
+                self.assertEqual(buf.getvalue().strip(), '', '空 HOME 下 %s 不应采出数据' % fn.__name__)
+            for fn in extract_ai.ALL:
+                buf = io.StringIO()
+                extract_ai.H = self._tmp
+                fn(buf)
+                self.assertEqual(buf.getvalue().strip(), '', '空 HOME 下 %s 不应采出 AI 数据' % fn.__name__)
+        finally:
+            if old_appdata is None:
+                os.environ.pop('APPDATA', None)
+            else:
+                os.environ['APPDATA'] = old_appdata
+            if old_local is None:
+                os.environ.pop('LOCALAPPDATA', None)
+            else:
+                os.environ['LOCALAPPDATA'] = old_local
 
 
 if __name__ == '__main__':
