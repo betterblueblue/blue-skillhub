@@ -87,7 +87,7 @@
     align-items: center;
     gap: 7px;
     font-size: 22px;
-    line-height: 1.15;
+    line-height: 1.25;
     font-weight: 700;
     letter-spacing: -0.2px;
     white-space: nowrap;
@@ -139,13 +139,13 @@
   /* ---------- 第一层：按需入口 ---------- */
 
   .entries {
-    height: 80px;
+    height: 64px;
     margin-top: 10px;
   }
 
   .entry-row {
     display: flex;
-    gap: 14px;
+    gap: 12px;
     height: 62px;
   }
 
@@ -210,21 +210,16 @@
     letter-spacing: -0.4px;
   }
 
-  .entry-note {
-    height: 18px;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding-left: 3px;
-    font-size: 12px;
-    line-height: 18px;
-    color: #646A73;
+  .entry-card.light {
+    background: #F8FAFC;
+    border: 1px dashed #CBD5E1;
+    box-shadow: none;
   }
 
-  .entry-note .note-arrow {
-    color: #9AA6B8;
-    font-size: 13px;
-    line-height: 1;
+  .entry-card.light .entry-num {
+    background: #F1F5F9;
+    border-color: #CBD5E1;
+    color: #64748B;
   }
 
   /* ---------- 泳道通用 ---------- */
@@ -278,13 +273,14 @@
   /* ---------- 第二层：强模型大脑 ---------- */
 
   .brain-lane {
+    height: 203px;
     margin-top: 12px;
     background: #F0F5FF;
     border: 1px solid #C7D9FF;
   }
 
   .step-row {
-    height: 140px;
+    height: 156px;
     display: flex;
     align-items: stretch;
   }
@@ -342,18 +338,42 @@
     white-space: nowrap;
   }
 
-  .step-title .cmd {
-    font-family: "Cascadia Mono", Consolas, monospace;
-    font-size: 13.5px;
+  .step-title .main-title {
+    font-size: 14px;
     font-weight: 700;
+    color: #1F2329;
+    white-space: nowrap;
+  }
+
+  .step-cmd {
+    height: 20px;
+    margin-top: 1px;
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+
+  .step-cmd .cmd {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
     color: #155EEF;
     letter-spacing: -0.3px;
   }
 
-  .step-title .plain-title {
-    font-size: 13.5px;
-    font-weight: 700;
-    color: #1F2329;
+  .role-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    background: #EFF4FB;
+    border: 1px solid #D6E4F7;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+    color: #3A5A86;
+    white-space: nowrap;
   }
 
   .opt-tag {
@@ -372,9 +392,9 @@
   }
 
   .step-desc {
-    margin-top: 6px;
+    margin-top: 4px;
     font-size: 12px;
-    line-height: 18px;
+    line-height: 17px;
     color: #646A73;
   }
 
@@ -389,7 +409,7 @@
   .out-arrow {
     color: #1664FF;
     font-size: 12px;
-    line-height: 1;
+    line-height: 1.2;
     flex: 0 0 auto;
   }
 
@@ -648,7 +668,7 @@
     border: 1px solid #BBF7D0;
     border-radius: 6px;
     font-size: 12px;
-    line-height: 1;
+    line-height: 1.2;
     color: #15803D;
     white-space: nowrap;
   }
@@ -819,7 +839,7 @@
     border: 1px solid #C7D9FF;
     border-radius: 999px;
     color: #155EEF;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: .1px;
     white-space: nowrap;
@@ -881,7 +901,7 @@
     </div>
   </header>
 
-  <!-- 第一层：4 条按需入口 -->
+  <!-- 第一层：4 条按需入口 + 1 条轻提示 -->
   <section class="entries">
     <div class="entry-row">
       <article class="entry-card">
@@ -910,12 +930,15 @@
           <span class="entry-num">04</span>
           <div class="entry-title">上线前独立验收</div>
         </div>
-        <div class="entry-desc">直进 <code>/verify-adversarial</code>，无需前置文档</div>
+        <div class="entry-desc">直进 <code>/verify-adversarial</code></div>
       </article>
-    </div>
-    <div class="entry-note">
-      <span class="note-arrow">↳</span>
-      <span>普通小改直接干，不套流程</span>
+      <article class="entry-card light">
+        <div class="entry-title-row">
+          <span class="entry-num">免</span>
+          <div class="entry-title">普通小改</div>
+        </div>
+        <div class="entry-desc">直接动手，不用套流程</div>
+      </article>
     </div>
   </section>
 
@@ -940,8 +963,9 @@
             <path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path>
           </svg>
         </div>
-        <div class="step-title"><span class="cmd">/spec-brief</span></div>
-        <p class="step-desc">对齐目标与验收路径，<br>大项目按需补 DESIGN.md</p>
+        <div class="step-title"><span class="main-title">定需求</span></div>
+        <div class="step-cmd"><span class="cmd">/spec-brief</span></div>
+        <p class="step-desc">确认目标与验收路径，<br>大项目按需补 DESIGN.md</p>
         <div class="step-out">
           <span class="out-arrow">→</span>
           <span class="out-chip">SPEC.md</span>
@@ -966,10 +990,11 @@
           </svg>
         </div>
         <div class="step-title">
-          <span class="cmd">/ui-design</span>
+          <span class="main-title">定界面</span>
           <span class="opt-tag">有界面可选</span>
         </div>
-        <p class="step-desc">先出 ui-preview.html 挑方向，<br>再写 UI-DESIGN.md</p>
+        <div class="step-cmd"><span class="cmd">/ui-design</span></div>
+        <p class="step-desc">先出 ui-preview.html 挑方向，<br>再定 UI-DESIGN.md</p>
         <div class="step-out">
           <span class="out-arrow">→</span>
           <span class="out-chip">UI-DESIGN.md</span>
@@ -996,8 +1021,9 @@
             <path d="M8 12h5a5 5 0 0 0 5-5V6"></path>
           </svg>
         </div>
-        <div class="step-title"><span class="cmd">/wave-dispatch</span></div>
-        <p class="step-desc">按依赖拆批，把 worker-rules.md 整段贴进任务书</p>
+        <div class="step-title"><span class="main-title">分批派活</span></div>
+        <div class="step-cmd"><span class="cmd">/wave-dispatch</span></div>
+        <p class="step-desc">按依赖拆批，把 worker-rules.md<br>贴进任务书</p>
         <div class="step-out">
           <span class="out-arrow">→</span>
           <span class="out-chip">WAVES.md</span>
@@ -1024,11 +1050,12 @@
             <path d="M8 8c4 0 4 4 8 4M8 16c4 0 4-4 8-4"></path>
           </svg>
         </div>
-        <div class="step-title"><span class="plain-title">批后审查与合并</span></div>
-        <p class="step-desc">看真实 git diff，<br>逐个合并 worktree</p>
+        <div class="step-title"><span class="main-title">审改动、合代码</span></div>
+        <div class="step-cmd"><span class="role-pill">主代理亲自做</span></div>
+        <p class="step-desc">检查 git diff，<br>逐个合并子代理分支</p>
         <div class="step-out">
           <span class="out-arrow">→</span>
-          <span class="out-chip text-chip">共享文件统一改</span>
+          <span class="out-chip text-chip">公共文件统一改</span>
         </div>
       </article>
 
@@ -1049,7 +1076,8 @@
             <path d="M9 11.5l2.2 2.2L15.5 9.5"></path>
           </svg>
         </div>
-        <div class="step-title"><span class="cmd">/verify-adversarial</span></div>
+        <div class="step-title"><span class="main-title">真跑验收</span></div>
+        <div class="step-cmd"><span class="cmd">/verify-adversarial</span></div>
         <p class="step-desc">亲手跑全量、越权、并发、<br>页面与真库</p>
         <div class="step-out">
           <span class="out-arrow">→</span>
@@ -1286,7 +1314,7 @@
         <path d="M17 17L7 7"></path>
         <path d="M7 14V7h7"></path>
       </svg>
-      每批完成后交回「批后审查与合并」
+      每批完成后交回「审改动、合代码」
     </div>
     <div class="fallback-inner">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
