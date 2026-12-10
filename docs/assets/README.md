@@ -1,6 +1,27 @@
 # README 演示素材
 
-两张演示图，分别对应仓库的两条主线。
+## V2 主线演示素材
+
+三份 V2 素材对应当前主线的协作全景、界面对比和实测演示。
+
+| 文件 | 规格 | 来源 | 用途 |
+| --- | --- | --- | --- |
+| `v2-workflow-overview.png` | 2400×1360 | `v2-workflow-overview.html` | 首页全景展示 |
+| `v2-ui-before-after.png` | 2800×1600 | `v2-ui-before-after.html` | 首页 Before/After 界面对比 |
+| `v2-guard-demo.gif` | 173KB / 18.4s | `v2-guard-demo.html` | 首页三幕终端拦停与并发复验演示 |
+
+一条命令重生成全部素材：
+
+```bash
+python docs/assets/build_v2_assets.py              # 一键重生成全部 3 份素材
+python docs/assets/build_v2_assets.py --only guard # 也可按需只重生成单个素材（guard / overview / ui）
+```
+
+依赖 Python 3（含 Playwright Chromium）和 `ffmpeg`。三份素材都由对应 HTML 源码确定性渲染，改文案后重跑命令即可。
+
+## V1 历史归档素材
+
+下面两张 V1 演示图保留原来的完整记录，分别对应仓库早期两条主线。
 
 | 文件 | 讲什么 | 出现在 |
 |---|---|---|

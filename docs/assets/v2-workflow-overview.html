@@ -1,0 +1,1303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Blue SkillHub V2 工作流全景</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: #F6F8FB;
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #1F2329;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  #canvas {
+    position: relative;
+    width: 1200px;
+    height: 680px;
+    overflow: hidden;
+    box-sizing: border-box;
+    background: #F6F8FB;
+    padding: 14px 24px 0;
+    display: flex;
+    flex-direction: column;
+    color: #1F2329;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  #canvas::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(720px 300px at 92% -12%, rgba(22, 100, 255, 0.075), rgba(22, 100, 255, 0) 68%),
+      radial-gradient(560px 260px at -10% 110%, rgba(22, 100, 255, 0.045), rgba(22, 100, 255, 0) 70%);
+  }
+
+  #canvas > * {
+    position: relative;
+    z-index: 1;
+    flex: 0 0 auto;
+  }
+
+  /* ---------- 顶栏 ---------- */
+
+  .hero {
+    height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+  }
+
+  .hero-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: #1664FF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    box-shadow: 0 3px 8px rgba(22, 100, 255, 0.22);
+  }
+
+  .hero h1 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 22px;
+    line-height: 1.15;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+  }
+
+  .hero .brand { color: #1F2329; }
+
+  .hero .sep {
+    color: #B4BDCB;
+    font-weight: 400;
+    font-size: 20px;
+  }
+
+  .hero .sub {
+    color: #3A414D;
+    font-weight: 600;
+    font-size: 20px;
+  }
+
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 12px;
+    background: #FFFFFF;
+    border: 1px solid #E2E7F0;
+    border-radius: 999px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+    font-size: 12px;
+    color: #646A73;
+    white-space: nowrap;
+  }
+
+  .hero-badge .pulse {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #1664FF;
+    box-shadow: 0 0 0 3px rgba(22, 100, 255, 0.12);
+    flex: 0 0 auto;
+  }
+
+  .hero-badge strong {
+    color: #1F2329;
+    font-weight: 600;
+  }
+
+  /* ---------- 第一层：按需入口 ---------- */
+
+  .entries {
+    height: 80px;
+    margin-top: 10px;
+  }
+
+  .entry-row {
+    display: flex;
+    gap: 14px;
+    height: 62px;
+  }
+
+  .entry-card {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 0 12px;
+    background: #FFFFFF;
+    border: 1px solid #E2E7F0;
+    border-radius: 10px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  .entry-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .entry-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #F0F5FF;
+    border: 1px solid #C7D9FF;
+    color: #1664FF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .entry-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 17px;
+    color: #1F2329;
+    white-space: nowrap;
+  }
+
+  .entry-desc {
+    margin-top: 3px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #646A73;
+    white-space: nowrap;
+    letter-spacing: -0.1px;
+  }
+
+  .entry-desc code {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    color: #3A4557;
+    letter-spacing: -0.4px;
+  }
+
+  .entry-note {
+    height: 18px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding-left: 3px;
+    font-size: 12px;
+    line-height: 18px;
+    color: #646A73;
+  }
+
+  .entry-note .note-arrow {
+    color: #9AA6B8;
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  /* ---------- 泳道通用 ---------- */
+
+  .lane {
+    height: 187px;
+    border-radius: 14px;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lane-head {
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 7px;
+  }
+
+  .lane-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 22px;
+    padding: 0 10px;
+    background: #FFFFFF;
+    border: 1px solid #C7D9FF;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #1F2329;
+    white-space: nowrap;
+  }
+
+  .lane-pill .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #1664FF;
+    flex: 0 0 auto;
+  }
+
+  .lane-hint {
+    font-size: 12px;
+    color: #5B6B85;
+    white-space: nowrap;
+  }
+
+  /* ---------- 第二层：强模型大脑 ---------- */
+
+  .brain-lane {
+    margin-top: 12px;
+    background: #F0F5FF;
+    border: 1px solid #C7D9FF;
+  }
+
+  .step-row {
+    height: 140px;
+    display: flex;
+    align-items: stretch;
+  }
+
+  .step-card {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 11px 12px;
+    background: #FFFFFF;
+    border: 1px solid #E2E7F0;
+    border-radius: 11px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  .step-top {
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .step-no {
+    width: 24px;
+    height: 20px;
+    border-radius: 6px;
+    background: #F0F5FF;
+    border: 1px solid #C7D9FF;
+    color: #1664FF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .step-icon {
+    width: 16px;
+    height: 16px;
+    color: #1664FF;
+    opacity: 0.62;
+    flex: 0 0 auto;
+  }
+
+  .step-title {
+    height: 20px;
+    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .step-title .cmd {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #155EEF;
+    letter-spacing: -0.3px;
+  }
+
+  .step-title .plain-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #1F2329;
+  }
+
+  .opt-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    padding: 0 5px;
+    background: #F6F8FB;
+    border: 1px solid #E2E7F0;
+    border-radius: 5px;
+    font-size: 12px;
+    line-height: 15px;
+    color: #646A73;
+    white-space: nowrap;
+    font-weight: 400;
+  }
+
+  .step-desc {
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 18px;
+    color: #646A73;
+  }
+
+  .step-out {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .out-arrow {
+    color: #1664FF;
+    font-size: 12px;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+
+  .out-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    max-width: 100%;
+    padding: 0 7px;
+    background: #F6F8FB;
+    border: 1px solid #E2E7F0;
+    border-radius: 5px;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    line-height: 18px;
+    color: #3D4450;
+    white-space: nowrap;
+  }
+
+  .out-chip.text-chip {
+    font-family: inherit;
+    letter-spacing: 0;
+  }
+
+  .flow-arrow {
+    flex: 0 0 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .flow-arrow svg { display: block; }
+
+  /* ---------- 中间闸门带 ---------- */
+
+  .gates {
+    height: 78px;
+    display: flex;
+    gap: 14px;
+  }
+
+  .gate-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .gate-connector {
+    height: 7px;
+    flex: 0 0 7px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .gate-connector svg { display: block; }
+
+  .gate {
+    height: 64px;
+    flex: 0 0 64px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 10px;
+    border: 1px solid;
+    border-radius: 11px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  }
+
+  .gate-orange {
+    background: #FFFBEB;
+    border-color: #FDE68A;
+  }
+
+  .gate-red {
+    background: #FEF2F2;
+    border-color: #FECACA;
+  }
+
+  .gate-green {
+    background: #F0FDF4;
+    border-color: #BBF7D0;
+  }
+
+  .gate-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+
+  .gate-orange .gate-icon { background: #D97706; }
+  .gate-red .gate-icon { background: #DC2626; }
+  .gate-green .gate-icon { background: #16A34A; }
+
+  .gate-icon svg { display: block; }
+
+  .gate-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .gate-title {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  .gate-title code {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+
+  .gate-orange .gate-title { color: #B45309; }
+  .gate-red .gate-title { color: #B91C1C; }
+  .gate-green .gate-title { color: #15803D; }
+
+  .gate-no {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    opacity: 0.5;
+  }
+
+  .gate-detail {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 15px;
+    color: #4B5563;
+  }
+
+  .gate-detail .detail-line { display: block; }
+
+  .gate-detail code {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    color: #1F2329;
+    letter-spacing: -0.2px;
+  }
+
+  /* ---------- 第三层：施工队 ---------- */
+
+  .worker-lane {
+    background: #F1F5F9;
+    border: 1px solid #CBD5E1;
+  }
+
+  .worker-lane .lane-pill { border-color: #CBD5E1; }
+  .worker-lane .lane-pill .dot { background: #64748B; }
+  .worker-lane .lane-hint { color: #64748B; }
+
+  .worker-body {
+    height: 140px;
+    display: flex;
+    align-items: stretch;
+  }
+
+  .wave0 {
+    flex: 0 0 32%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    background: #FFFFFF;
+    border: 1px solid #E2E7F0;
+    border-radius: 11px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  .wave0-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 20px;
+  }
+
+  .wave-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    background: #F0F5FF;
+    border: 1px solid #C7D9FF;
+    border-radius: 5px;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    color: #1664FF;
+    line-height: 1;
+  }
+
+  .wave0-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #1F2329;
+    white-space: nowrap;
+  }
+
+  .wave0-mode {
+    margin-left: auto;
+    font-size: 12px;
+    color: #646A73;
+    white-space: nowrap;
+  }
+
+  .wave0-lead {
+    margin-top: 7px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #646A73;
+  }
+
+  .wave0-chips {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .mini-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 7px;
+    background: #F6F8FB;
+    border: 1px solid #E2E7F0;
+    border-radius: 5px;
+    font-size: 12px;
+    line-height: 1;
+    color: #3D4450;
+    white-space: nowrap;
+  }
+
+  .wave0-foot { margin-top: auto; }
+
+  .green-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    background: #F0FDF4;
+    border: 1px solid #BBF7D0;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1;
+    color: #15803D;
+    white-space: nowrap;
+  }
+
+  .green-pill svg { display: block; }
+
+  .worker-arrow {
+    flex: 0 0 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .worker-arrow svg { display: block; }
+
+  .parallel {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 8px 10px;
+    background: rgba(255, 255, 255, 0.55);
+    border: 1px solid #CBD5E1;
+    border-radius: 11px;
+  }
+
+  .parallel-head {
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 5px;
+  }
+
+  .parallel-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #1F2329;
+    white-space: nowrap;
+  }
+
+  .parallel-title .p-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #1664FF;
+    flex: 0 0 auto;
+  }
+
+  .parallel-meta {
+    font-size: 12px;
+    color: #5B6B85;
+    white-space: nowrap;
+  }
+
+  .worker-cards {
+    flex: 1;
+    display: flex;
+    gap: 10px;
+    min-height: 0;
+    align-items: flex-start;
+  }
+
+  .worker-card {
+    flex: 1;
+    min-width: 0;
+    height: calc(100% - 12px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    padding: 9px 10px;
+    background: #FFFFFF;
+    border: 1px solid #E2E7F0;
+    border-radius: 9px;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+  }
+
+  .worker-card:nth-child(2) { margin-top: 6px; }
+  .worker-card:nth-child(3) { margin-top: 12px; }
+
+  .worker-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 20px;
+  }
+
+  .worker-badge {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: #F0F5FF;
+    border: 1px solid #C7D9FF;
+    color: #1664FF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+
+  .worker-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #1F2329;
+    white-space: nowrap;
+  }
+
+  .worker-path {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    align-self: flex-start;
+    max-width: 100%;
+    height: 20px;
+    padding: 0 6px;
+    background: #F6F8FB;
+    border: 1px solid #E2E7F0;
+    border-radius: 5px;
+  }
+
+  .worker-path svg {
+    width: 11px;
+    height: 11px;
+    color: #94A3B8;
+    flex: 0 0 auto;
+  }
+
+  .worker-path code {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    line-height: 1;
+    color: #155EEF;
+    white-space: nowrap;
+  }
+
+  .worker-desc {
+    font-size: 12px;
+    line-height: 15px;
+    color: #646A73;
+  }
+
+  /* ---------- 底部提示 ---------- */
+
+  .fallback {
+    height: 28px;
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .return-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    background: #FFFFFF;
+    border: 1px solid #C7D9FF;
+    border-radius: 999px;
+    color: #155EEF;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .1px;
+    white-space: nowrap;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  .return-chip svg { width: 11px; height: 11px; flex: none; }
+
+  .fallback-inner {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 14px;
+    background: #FFFFFF;
+    border: 1px solid #E2E7F0;
+    border-radius: 999px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+    font-size: 12px;
+    color: #646A73;
+    white-space: nowrap;
+  }
+
+  .fallback-inner svg {
+    display: block;
+    color: #1664FF;
+    flex: 0 0 auto;
+  }
+
+  .fallback-inner strong {
+    color: #155EEF;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div id="canvas">
+
+  <!-- 顶栏 -->
+  <header class="hero">
+    <div class="hero-left">
+      <div class="logo" aria-hidden="true">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="5" r="2.2"></circle>
+          <circle cx="5.5" cy="16.5" r="2.2"></circle>
+          <circle cx="18.5" cy="16.5" r="2.2"></circle>
+          <path d="M10.7 6.9L6.8 14.4M13.3 6.9l3.9 7.5M7.7 16.5h8.6"></path>
+        </svg>
+      </div>
+      <h1>
+        <span class="brand">Blue SkillHub V2</span>
+        <span class="sep">·</span>
+        <span class="sub">多代理协作与机械校验全景</span>
+      </h1>
+    </div>
+    <div class="hero-badge">
+      <span class="pulse"></span>
+      <span>强模型当大脑<strong>定边界</strong> · 性价比子代理<strong>并行施工</strong> · 交付前<strong>亲手真跑真验</strong></span>
+    </div>
+  </header>
+
+  <!-- 第一层：4 条按需入口 -->
+  <section class="entries">
+    <div class="entry-row">
+      <article class="entry-card">
+        <div class="entry-title-row">
+          <span class="entry-num">01</span>
+          <div class="entry-title">0→1 新项目</div>
+        </div>
+        <div class="entry-desc">走下方完整主线</div>
+      </article>
+      <article class="entry-card">
+        <div class="entry-title-row">
+          <span class="entry-num">02</span>
+          <div class="entry-title">已有页面改版</div>
+        </div>
+        <div class="entry-desc">直进 <code>/ui-design</code> 看样张</div>
+      </article>
+      <article class="entry-card">
+        <div class="entry-title-row">
+          <span class="entry-num">03</span>
+          <div class="entry-title">老项目高危改动</div>
+        </div>
+        <div class="entry-desc">走 <code>/impact-guard</code> 一页拍板</div>
+      </article>
+      <article class="entry-card">
+        <div class="entry-title-row">
+          <span class="entry-num">04</span>
+          <div class="entry-title">上线前独立验收</div>
+        </div>
+        <div class="entry-desc">直进 <code>/verify-adversarial</code>，无需前置文档</div>
+      </article>
+    </div>
+    <div class="entry-note">
+      <span class="note-arrow">↳</span>
+      <span>普通小改直接干，不套流程</span>
+    </div>
+  </section>
+
+  <!-- 第二层：强模型大脑 -->
+  <section class="lane brain-lane">
+    <div class="lane-head">
+      <div class="lane-pill">
+        <span class="dot"></span>
+        <span>强模型大脑 · Antigravity + Gemini 4 Neon / Claude Opus</span>
+      </div>
+      <div class="lane-hint">定目标 · 拆任务 · 看改动 · 亲手验收</div>
+    </div>
+
+    <div class="step-row">
+      <!-- 01 -->
+      <article class="step-card">
+        <div class="step-top">
+          <span class="step-no">01</span>
+          <svg class="step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="7.5"></circle>
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path>
+          </svg>
+        </div>
+        <div class="step-title"><span class="cmd">/spec-brief</span></div>
+        <p class="step-desc">对齐目标与验收路径，<br>大项目按需补 DESIGN.md</p>
+        <div class="step-out">
+          <span class="out-arrow">→</span>
+          <span class="out-chip">SPEC.md</span>
+        </div>
+      </article>
+
+      <div class="flow-arrow" aria-hidden="true">
+        <svg width="22" height="10" viewBox="0 0 22 10" fill="none">
+          <circle cx="1.5" cy="5" r="1.2" fill="#B7C4D8"></circle>
+          <path d="M4 5h12" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round"></path>
+          <path d="M13.5 1.8L17 5l-3.5 3.2" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+
+      <!-- 02 -->
+      <article class="step-card">
+        <div class="step-top">
+          <span class="step-no">02</span>
+          <svg class="step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <path d="M9 4v16M9 10h12"></path>
+          </svg>
+        </div>
+        <div class="step-title">
+          <span class="cmd">/ui-design</span>
+          <span class="opt-tag">有界面可选</span>
+        </div>
+        <p class="step-desc">先出 ui-preview.html 挑方向，<br>再写 UI-DESIGN.md</p>
+        <div class="step-out">
+          <span class="out-arrow">→</span>
+          <span class="out-chip">UI-DESIGN.md</span>
+        </div>
+      </article>
+
+      <div class="flow-arrow" aria-hidden="true">
+        <svg width="22" height="10" viewBox="0 0 22 10" fill="none">
+          <circle cx="1.5" cy="5" r="1.2" fill="#B7C4D8"></circle>
+          <path d="M4 5h12" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round"></path>
+          <path d="M13.5 1.8L17 5l-3.5 3.2" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+
+      <!-- 03 -->
+      <article class="step-card">
+        <div class="step-top">
+          <span class="step-no">03</span>
+          <svg class="step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="5" r="2"></circle>
+            <circle cx="6" cy="19" r="2"></circle>
+            <circle cx="18" cy="8" r="2"></circle>
+            <path d="M6 7v10"></path>
+            <path d="M8 12h5a5 5 0 0 0 5-5V6"></path>
+          </svg>
+        </div>
+        <div class="step-title"><span class="cmd">/wave-dispatch</span></div>
+        <p class="step-desc">按依赖拆批，把 worker-rules.md 整段贴进任务书</p>
+        <div class="step-out">
+          <span class="out-arrow">→</span>
+          <span class="out-chip">WAVES.md</span>
+        </div>
+      </article>
+
+      <div class="flow-arrow" aria-hidden="true">
+        <svg width="22" height="10" viewBox="0 0 22 10" fill="none">
+          <circle cx="1.5" cy="5" r="1.2" fill="#B7C4D8"></circle>
+          <path d="M4 5h12" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round"></path>
+          <path d="M13.5 1.8L17 5l-3.5 3.2" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+
+      <!-- 04 -->
+      <article class="step-card">
+        <div class="step-top">
+          <span class="step-no">04</span>
+          <svg class="step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="5" r="2"></circle>
+            <circle cx="6" cy="19" r="2"></circle>
+            <circle cx="18" cy="12" r="2"></circle>
+            <path d="M6 7v10"></path>
+            <path d="M8 8c4 0 4 4 8 4M8 16c4 0 4-4 8-4"></path>
+          </svg>
+        </div>
+        <div class="step-title"><span class="plain-title">批后审查与合并</span></div>
+        <p class="step-desc">看真实 git diff，<br>逐个合并 worktree</p>
+        <div class="step-out">
+          <span class="out-arrow">→</span>
+          <span class="out-chip text-chip">共享文件统一改</span>
+        </div>
+      </article>
+
+      <div class="flow-arrow" aria-hidden="true">
+        <svg width="22" height="10" viewBox="0 0 22 10" fill="none">
+          <circle cx="1.5" cy="5" r="1.2" fill="#B7C4D8"></circle>
+          <path d="M4 5h12" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round"></path>
+          <path d="M13.5 1.8L17 5l-3.5 3.2" stroke="#9FB0C9" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+
+      <!-- 05 -->
+      <article class="step-card">
+        <div class="step-top">
+          <span class="step-no">05</span>
+          <svg class="step-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"></path>
+            <path d="M9 11.5l2.2 2.2L15.5 9.5"></path>
+          </svg>
+        </div>
+        <div class="step-title"><span class="cmd">/verify-adversarial</span></div>
+        <p class="step-desc">亲手跑全量、越权、并发、<br>页面与真库</p>
+        <div class="step-out">
+          <span class="out-arrow">→</span>
+          <span class="out-chip">VERIFY.md</span>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 中间闸门带 -->
+  <section class="gates">
+    <div class="gate-col">
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+      <div class="gate gate-orange">
+        <div class="gate-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"></path>
+            <path d="M9.6 9.4a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1.1.9-1.1 1.5v.4"></path>
+            <circle cx="12" cy="16.6" r="0.7" fill="#FFFFFF" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="gate-text">
+          <div class="gate-title"><span class="gate-no">01</span><span>业务取舍先拍板</span></div>
+          <div class="gate-detail"><span class="detail-line">说“都行”不算数</span></div>
+        </div>
+      </div>
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+    </div>
+
+    <div class="gate-col">
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+      <div class="gate gate-red">
+        <div class="gate-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="10" width="14" height="10" rx="2"></rect>
+            <path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+            <circle cx="12" cy="15" r="1.2" fill="#FFFFFF" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="gate-text">
+          <div class="gate-title"><span class="gate-no">02</span><span>派活前双脚本硬拦</span></div>
+          <div class="gate-detail">
+            <span class="detail-line"><code>check_wave_isolation</code></span>
+            <span class="detail-line"><code>+ check_scope_drift</code></span>
+          </div>
+        </div>
+      </div>
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+    </div>
+
+    <div class="gate-col">
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+      <div class="gate gate-red">
+        <div class="gate-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"></path>
+            <path d="M12 8v4.6"></path>
+            <circle cx="12" cy="16.4" r="0.8" fill="#FFFFFF" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="gate-text">
+          <div class="gate-title"><span class="gate-no">03</span><span>高危写入 <code>exit=2</code> 拦停</span></div>
+          <div class="gate-detail">
+            <span class="detail-line"><code>high-risk-guard.py</code></span>
+            <span class="detail-line">（改表 / 权限 / 无 <code>WHERE</code> 更新）</span>
+          </div>
+        </div>
+      </div>
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+    </div>
+
+    <div class="gate-col">
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+      <div class="gate gate-green">
+        <div class="gate-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"></path>
+            <path d="M9 11.5l2.2 2.2L15.5 9.5"></path>
+          </svg>
+        </div>
+        <div class="gate-text">
+          <div class="gate-title"><span class="gate-no">04</span><span>机械扫描 + 真跑复验</span></div>
+          <div class="gate-detail">
+            <span class="detail-line"><code>check_terms</code> + <code>check_ui_tokens</code></span>
+            <span class="detail-line"><code>FIX-01</code> 复跑</span>
+          </div>
+        </div>
+      </div>
+      <div class="gate-connector" aria-hidden="true">
+        <svg width="10" height="7" viewBox="0 0 10 7" fill="none">
+          <path d="M5 0v3" stroke="#A9B8CE" stroke-width="1.2" stroke-dasharray="1.3 1.5"></path>
+          <path d="M2.4 3.4L5 6l2.6-2.6" stroke="#A9B8CE" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- 第三层：性价比施工队 -->
+  <section class="lane worker-lane">
+    <div class="lane-head">
+      <div class="lane-pill">
+        <span class="dot"></span>
+        <span>性价比施工队 · Claude Code / Codex · DeepSeek V4.1 Flash / HY4 Flash</span>
+      </div>
+      <div class="lane-hint">子代理只负责实现，验收仍由大脑亲手做</div>
+    </div>
+
+    <div class="worker-body">
+      <article class="wave0">
+        <div class="wave0-head">
+          <span class="wave-tag">Wave 0</span>
+          <span class="wave0-title">串行基础层</span>
+          <span class="wave0-mode">单代理</span>
+        </div>
+        <div class="wave0-lead">先建公共基础，后续批次照着同一份契约施工：</div>
+        <div class="wave0-chips">
+          <span class="mini-chip">公共类型</span>
+          <span class="mini-chip">错误码</span>
+          <span class="mini-chip">前端主题变量</span>
+          <span class="mini-chip">公共基础组件</span>
+        </div>
+        <div class="wave0-foot">
+          <span class="green-pill">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 6L9 17l-5-5"></path>
+            </svg>
+            <span>回归通过后，再开并行批</span>
+          </span>
+        </div>
+      </article>
+
+      <div class="worker-arrow" aria-hidden="true">
+        <svg width="28" height="16" viewBox="0 0 28 16" fill="none">
+          <circle cx="2.4" cy="8" r="1.8" fill="#9FB3CE"></circle>
+          <path d="M6 8h15" stroke="#6B8CBE" stroke-width="1.6" stroke-linecap="round"></path>
+          <path d="M16.6 3.4L21.5 8l-4.9 4.6" stroke="#6B8CBE" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </div>
+
+      <div class="parallel">
+        <div class="parallel-head">
+          <div class="parallel-title">
+            <span class="p-dot"></span>
+            <span>Wave 1 / 2 · 多子代理并行施工</span>
+          </div>
+          <div class="parallel-meta">独立 worktree · 零文件重叠 · 只做自检</div>
+        </div>
+        <div class="worker-cards">
+          <article class="worker-card">
+            <div class="worker-head">
+              <span class="worker-badge">A</span>
+              <span class="worker-name">子代理 A</span>
+            </div>
+            <div class="worker-path">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"></path>
+              </svg>
+              <code>独占 src/api/</code>
+            </div>
+            <div class="worker-desc">领券与并发接口</div>
+          </article>
+
+          <article class="worker-card">
+            <div class="worker-head">
+              <span class="worker-badge">B</span>
+              <span class="worker-name">子代理 B</span>
+            </div>
+            <div class="worker-path">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"></path>
+              </svg>
+              <code>独占 src/pages/</code>
+            </div>
+            <div class="worker-desc">复用基础组件 + 5 种页面状态</div>
+          </article>
+
+          <article class="worker-card">
+            <div class="worker-head">
+              <span class="worker-badge">C</span>
+              <span class="worker-name">子代理 C</span>
+            </div>
+            <div class="worker-path">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"></path>
+              </svg>
+              <code>独占 tests/</code>
+            </div>
+            <div class="worker-desc">单测与边界用例</div>
+          </article>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 底部提示 -->
+  <div class="fallback">
+    <div class="return-chip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M17 17L7 7"></path>
+        <path d="M7 14V7h7"></path>
+      </svg>
+      每批完成后交回「批后审查与合并」
+    </div>
+    <div class="fallback-inner">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path d="M12 11v5"></path>
+        <circle cx="12" cy="7.8" r="0.9" fill="currentColor" stroke="none"></circle>
+      </svg>
+      <span>单模型环境自动切回按批顺序执行，<strong>4 道机械闸门</strong>全部保留</span>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

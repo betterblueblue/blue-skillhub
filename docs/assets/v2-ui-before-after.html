@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>真实业务界面对比 · 活动优惠券管理后台</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1400px;height:800px;overflow:hidden;background:#F0F3F8}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    color:#0F172A;-webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;cursor:default}
+  table{border-collapse:collapse;width:100%}
+  svg{display:block}
+
+  /* ============ 画布 ============ */
+  #canvas{
+    width:1400px;height:800px;overflow:hidden;box-sizing:border-box;
+    background:#F0F3F8;padding:20px 24px;
+    display:flex;flex-direction:column;gap:14px;
+  }
+
+  /* ============ 顶部标题 ============ */
+  .topbar{flex:0 0 44px;height:44px;display:flex;align-items:center;justify-content:space-between}
+  .topbar-left{display:flex;align-items:center;gap:8px}
+  .accent{width:4px;height:15px;border-radius:2px;background:#1664FF}
+  .topbar-title{font-size:14px;font-weight:600;letter-spacing:-.2px;color:#0F172A}
+  .dotsep{font-size:11px;color:#94A3B8}
+  .topbar-case{font-size:14px;font-weight:600;letter-spacing:-.2px;color:#475569}
+  .topbar-right{display:flex;align-items:center;gap:5px;font-size:11.5px;color:#64748B;letter-spacing:.1px}
+  .topbar-right code{
+    font-family:"Cascadia Mono",Consolas,monospace;font-size:9.5px;letter-spacing:0;
+    color:#3B4A63;background:#E3E9F2;border:1px solid #D6DFEC;border-radius:4px;padding:2px 5px;
+  }
+  .topbar-right .op{color:#94A3B8;font-size:10px}
+
+  /* ============ 两窗并排 ============ */
+  .workspace{flex:0 0 620px;height:620px;display:flex;gap:24px}
+  .window{
+    flex:0 0 664px;width:664px;height:620px;background:#fff;
+    border:1px solid #DFE6F0;border-radius:10px;overflow:hidden;
+    display:flex;flex-direction:column;
+    box-shadow:0 14px 34px rgba(15,23,42,.08);
+  }
+  .wchrome{
+    flex:0 0 40px;height:40px;display:flex;align-items:center;gap:10px;
+    padding:0 12px;border-bottom:1px solid;
+  }
+  .wchrome-bad{background:#FEF2F2;border-color:#FECACA}
+  .wchrome-good{background:#F0FDF4;border-color:#BBF7D0}
+  .lights{display:flex;gap:5px;flex:0 0 auto}
+  .light{width:8px;height:8px;border-radius:50%}
+  .light.r{background:#EF4444}.light.y{background:#F59E0B}.light.g{background:#22C55E}
+  .wchrome-text{
+    font-size:10.5px;font-weight:600;white-space:nowrap;
+    letter-spacing:.1px;min-width:0;
+  }
+  .wchrome-bad .wchrome-text{color:#B91C1C}
+  .wchrome-good .wchrome-text{color:#15803D}
+  .wbody{flex:1;min-height:0;position:relative;overflow:hidden}
+
+  /* ============ 左窗：裸跑翻车 ============ */
+  .before-body{background:#F3F4F6;padding:14px;display:flex;flex-direction:column;gap:12px}
+  .b-banner{
+    flex:0 0 80px;height:80px;border-radius:10px;padding:0 18px;
+    background:linear-gradient(135deg,#8b5cf6,#3b82f6);
+    display:flex;align-items:center;justify-content:space-between;
+    box-shadow:0 10px 22px rgba(99,102,241,.35);
+  }
+  .b-banner-title{font-size:15px;font-weight:700;color:#fff;letter-spacing:.2px}
+  .b-banner-sub{margin-top:4px;font-size:10px;color:rgba(255,255,255,.82);letter-spacing:.4px}
+  .b-glow{
+    width:46px;height:46px;border-radius:50%;flex:0 0 46px;
+    display:flex;align-items:center;justify-content:center;font-size:21px;
+    background:radial-gradient(circle at 35% 30%,#fff,rgba(255,255,255,.28) 55%,rgba(255,255,255,0) 72%);
+    box-shadow:0 0 26px rgba(255,255,255,.72),inset 0 0 14px rgba(255,255,255,.6);
+  }
+  .b-btnrow{flex:0 0 36px;height:36px;display:flex;gap:8px}
+  .b-btn{
+    flex:1;height:36px;border-radius:6px;color:#fff;font-size:11.5px;font-weight:700;
+    letter-spacing:.2px;display:flex;align-items:center;justify-content:center;gap:4px;
+  }
+  .b-btn.purple{background:#7c3aed;box-shadow:0 6px 14px rgba(124,58,237,.34)}
+  .b-btn.green{background:#10b981;box-shadow:0 6px 14px rgba(16,185,129,.34)}
+  .b-btn.orange{background:#f59e0b;box-shadow:0 6px 14px rgba(245,158,11,.34)}
+
+  .b-card{
+    background:#fff;border-radius:8px;padding:12px;
+    box-shadow:0 12px 28px rgba(0,0,0,0.22);
+  }
+  .b-card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}
+  .b-card-title{font-size:12px;font-weight:700;color:#111827}
+  .b-count{font-size:9.5px;color:#9CA3AF}
+  .b-table{table-layout:fixed}
+  .b-table th{
+    font-family:"Cascadia Mono",Consolas,monospace;
+    font-size:10.5px;font-weight:600;color:#6B7280;letter-spacing:.2px;
+    text-align:left;padding:6px 8px;background:#F9FAFB;border-bottom:1px solid #EEF0F2;
+  }
+  .b-table tbody tr{height:40px}
+  .b-table td{padding:6px 8px;border-bottom:1px solid #F3F4F6;vertical-align:middle}
+  .b-table tbody tr:last-child td{border-bottom:0}
+  .b-code{font-size:11.5px;color:#111827;letter-spacing:.1px}
+  .b-num{display:inline-block;line-height:1;color:#111827}
+  .n1{font-size:19px;font-weight:800;transform:rotate(-2deg)}
+  .n2{font-size:12px;font-weight:400;margin-left:24px;color:#4B5563}
+  .n3{font-size:16px;font-weight:700;margin-left:2px;transform:rotate(1.4deg)}
+  .b-st{
+    display:inline-block;padding:3px 7px;border-radius:4px;color:#fff;
+    font-size:9.5px;font-weight:800;letter-spacing:.5px;line-height:1.2;
+  }
+  .st-unused{background:#dc2626}
+  .st-used{background:#16a34a}
+  .st-expired{background:#B91C1C}
+  .b-action{
+    background:#7c3aed;color:#fff;font-size:10px;font-weight:700;
+    padding:5px 9px;border-radius:4px;box-shadow:0 3px 8px rgba(124,58,237,.3);
+  }
+  .b-blank{flex:1;min-height:0;background:#fff;border:1px solid #E5E7EB;border-radius:8px}
+
+  /* ============ 右窗：走完流程的成品 ============ */
+  .after-body{background:#F6F8FB;display:flex}
+  .a-side{
+    flex:0 0 116px;width:116px;background:#F8FAFC;border-right:1px solid #E2E7F0;
+    padding:14px 10px;display:flex;flex-direction:column;
+  }
+  .a-brand{display:flex;align-items:center;gap:7px;height:26px;padding:0 4px}
+  .a-logo{
+    width:22px;height:22px;border-radius:6px;background:#1664FF;color:#fff;
+    display:flex;align-items:center;justify-content:center;
+    font-size:10px;font-weight:700;box-shadow:0 2px 6px rgba(22,100,255,.28);
+  }
+  .a-brand-name{font-size:12px;font-weight:600;color:#0F172A;letter-spacing:-.1px;white-space:nowrap}
+  .a-nav{margin-top:18px;display:flex;flex-direction:column;gap:3px}
+  .a-nav-item{
+    height:31px;border-radius:7px;padding:0 8px;
+    display:flex;align-items:center;gap:7px;
+    font-size:11px;font-weight:500;color:#64748B;
+  }
+  .a-nav-item svg{flex:0 0 auto;opacity:.8}
+  .a-nav-item.active{background:#EFF5FF;color:#1664FF;font-weight:600}
+  .a-nav-item.active svg{opacity:1}
+  .a-sidefoot{
+    margin-top:auto;display:flex;align-items:center;gap:5px;
+    padding:0 4px;font-size:9.5px;color:#94A3B8;
+  }
+  .a-sidefoot i{width:5px;height:5px;border-radius:50%;background:#22C55E;display:block}
+
+  .a-main{flex:1;min-width:0;padding:16px 16px 14px 18px;display:flex;flex-direction:column;position:relative}
+  .a-header{flex:0 0 54px;height:54px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .a-title{font-size:17px;font-weight:600;letter-spacing:-.3px;color:#0F172A;line-height:1.15}
+  .a-sub{margin-top:3px;font-size:10.5px;color:#64748B;line-height:1.2}
+  .a-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  .a-btn{
+    height:32px;border-radius:7px;padding:0 13px;
+    display:inline-flex;align-items:center;justify-content:center;
+    font-size:11px;font-weight:600;letter-spacing:.1px;white-space:nowrap;
+  }
+  .a-btn.ghost{background:#fff;border:1px solid #CBD5E1;color:#334155}
+  .a-btn.primary{background:#1664FF;color:#fff;box-shadow:0 2px 6px rgba(22,100,255,.24)}
+
+  .a-metrics{
+    flex:0 0 82px;height:82px;margin-top:18px;
+    display:grid;grid-template-columns:repeat(3,1fr);gap:10px;
+  }
+  .a-metric{
+    background:#fff;border:1px solid #E2E7F0;border-radius:9px;
+    box-shadow:0 1px 3px rgba(15,23,42,.06);
+    padding:12px 13px;display:flex;flex-direction:column;justify-content:center;
+  }
+  .m-label{font-size:10.5px;color:#64748B;letter-spacing:.2px;line-height:1.2}
+  .m-value{
+    margin-top:6px;font-size:23px;line-height:1;font-weight:600;
+    color:#0F172A;letter-spacing:-.5px;font-variant-numeric:tabular-nums;
+  }
+
+  .a-tablecard{
+    margin-top:18px;background:#fff;border:1px solid #E2E7F0;border-radius:10px;
+    box-shadow:0 1px 3px rgba(15,23,42,.06);overflow:hidden;
+  }
+  .a-table{table-layout:fixed}
+  .a-table th{
+    height:42px;padding:0 12px;background:#F8FAFC;border-bottom:1px solid #E2E7F0;
+    font-size:10.5px;font-weight:600;color:#64748B;letter-spacing:.2px;
+    text-align:left;white-space:nowrap;
+  }
+  .a-table th.num{text-align:right}
+  .a-table td{
+    height:68px;padding:0 12px;border-bottom:1px solid #F0F3F8;
+    font-size:11.5px;color:#1E293B;white-space:nowrap;
+  }
+  .a-table td.num{text-align:right;font-variant-numeric:tabular-nums;font-weight:500;color:#0F172A}
+  .a-id{font-size:11px;color:#475569;font-variant-numeric:tabular-nums;letter-spacing:.1px}
+  .a-name{font-size:11.5px;color:#0F172A;font-weight:500}
+  .a-pill{
+    display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;
+    border-radius:999px;border:1px solid transparent;
+    font-size:10px;font-weight:600;line-height:1;white-space:nowrap;
+  }
+  .a-pill .sym{font-size:9px;line-height:1;display:inline-block}
+  .a-pill.ok{background:#ECFDF5;border-color:#A7F3D0;color:#047857}
+  .a-pill.run{background:#EFF6FF;border-color:#BFDBFE;color:#1D4ED8}
+  .a-pill.done{background:#F1F5F9;border-color:#E2E8F0;color:#64748B}
+  .a-link{font-size:10.5px;font-weight:600;color:#1664FF;padding:4px 0;white-space:nowrap}
+  .a-link.muted{color:#64748B;font-weight:500}
+  .a-link.danger{color:#DC2626}
+  .row-actions{display:inline-flex;align-items:center;gap:6px}
+  .a-tablefoot{
+    height:52px;border-top:1px solid #E2E7F0;padding:0 14px;
+    display:flex;align-items:center;justify-content:space-between;
+    font-size:10px;color:#94A3B8;letter-spacing:.1px;
+  }
+
+  .a-confirm{
+    position:absolute;right:16px;bottom:16px;width:250px;z-index:5;
+    background:#fff;border:1px solid #CBD5E1;border-radius:10px;
+    box-shadow:0 10px 24px rgba(15,23,42,.14);
+    padding:13px 14px;
+  }
+  .c-title{font-size:11.5px;font-weight:600;line-height:1.4;color:#0F172A;letter-spacing:-.1px}
+  .c-body{margin-top:6px;font-size:10.5px;line-height:1.55;color:#64748B}
+  .c-btns{display:flex;justify-content:flex-end;gap:7px;margin-top:12px}
+  .c-btn{
+    height:27px;padding:0 11px;border-radius:6px;
+    display:inline-flex;align-items:center;justify-content:center;
+    font-size:10.5px;font-weight:600;white-space:nowrap;
+  }
+  .c-cancel{background:#fff;border:1px solid #CBD5E1;color:#334155}
+  .c-danger{background:#DC2626;color:#fff;box-shadow:0 2px 5px rgba(220,38,38,.22)}
+
+  /* ============ 底部脚本实扫对比 ============ */
+  .scanrow{flex:0 0 68px;height:68px;display:flex;gap:24px}
+  .scan{
+    flex:0 0 664px;width:664px;height:68px;border-radius:8px;border:1px solid;
+    padding:0 14px;display:flex;flex-direction:column;justify-content:center;
+  }
+  .scan-bad{background:#FEF2F2;border-color:#FECACA}
+  .scan-good{background:#F0FDF4;border-color:#BBF7D0}
+  .scan-label{
+    display:flex;align-items:center;gap:6px;
+    font-size:10px;font-weight:700;letter-spacing:.3px;line-height:1.2;
+  }
+  .scan-label i{width:6px;height:6px;border-radius:50%;display:block}
+  .scan-bad .scan-label{color:#B91C1C}
+  .scan-bad .scan-label i{background:#DC2626}
+  .scan-good .scan-label{color:#15803D}
+  .scan-good .scan-label i{background:#16A34A}
+  .scan-out{
+    margin-top:4px;font-family:"Cascadia Mono",Consolas,monospace;
+    font-size:11px;line-height:1.35;white-space:nowrap;letter-spacing:-.1px;
+  }
+  .scan-bad .scan-out{color:#7F1D1D}
+  .scan-good .scan-out{color:#166534}
+  .scan-out b{font-weight:700}
+  .scan-bad .scan-out b{color:#991B1B}
+  .scan-good .scan-out b{color:#14532D}
+</style>
+</head>
+<body>
+<div id="canvas">
+
+  <!-- ================= 标题 ================= -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="accent"></span>
+      <span class="topbar-title">真实业务界面对比</span>
+      <span class="dotsep">·</span>
+      <span class="topbar-case">活动优惠券管理后台</span>
+    </div>
+    <div class="topbar-right">
+      <span>同一需求，裸跑自由发挥 vs 走完</span>
+      <code>/spec-brief</code>
+      <span class="op">+</span>
+      <code>/ui-design</code>
+      <span class="op">+</span>
+      <span>机械脚本检查</span>
+    </div>
+  </header>
+
+  <!-- ================= 左右对比 ================= -->
+  <section class="workspace">
+
+    <!-- ---------- Before ---------- -->
+    <section class="window">
+      <div class="wchrome wchrome-bad">
+        <span class="lights"><i class="light r"></i><i class="light y"></i><i class="light g"></i></span>
+        <span class="wchrome-text">✕ 裸跑常见翻车：默认紫蓝渐变 · 多主按钮抢焦点 · 内部黑话直出</span>
+      </div>
+
+      <div class="wbody before-body">
+        <div class="b-banner">
+          <div>
+            <div class="b-banner-title">🎉 欢迎使用优惠券核销运营中台</div>
+            <div class="b-banner-sub">一站式 · 智能化 · 全场景活动运营</div>
+          </div>
+          <div class="b-glow">✨</div>
+        </div>
+
+        <div class="b-btnrow">
+          <button class="b-btn purple">✨ 新增活动</button>
+          <button class="b-btn green">⚡ 批量券码核销</button>
+          <button class="b-btn orange">📤 导出全部</button>
+        </div>
+
+        <div class="b-card">
+          <div class="b-card-head">
+            <span class="b-card-title">优惠券活动列表</span>
+            <span class="b-count">共 3 条</span>
+          </div>
+          <table class="b-table">
+            <colgroup>
+              <col style="width:31%">
+              <col style="width:19%">
+              <col style="width:24%">
+              <col style="width:26%">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>activity_code</th>
+                <th>stock_num</th>
+                <th>status</th>
+                <th>action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="b-code">ACT-2026-01</span></td>
+                <td><span class="b-num n1">120</span></td>
+                <td><span class="b-st st-unused">UNUSED</span></td>
+                <td><button class="b-action">券码核销</button></td>
+              </tr>
+              <tr>
+                <td><span class="b-code">ACT-2026-02</span></td>
+                <td><span class="b-num n2">8</span></td>
+                <td><span class="b-st st-used">USED</span></td>
+                <td><button class="b-action">券码核销</button></td>
+              </tr>
+              <tr>
+                <td><span class="b-code">ACT-2026-03</span></td>
+                <td><span class="b-num n3">1024</span></td>
+                <td><span class="b-st st-expired">EXPIRED</span></td>
+                <td><button class="b-action">券码核销</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="b-blank"></div>
+      </div>
+    </section>
+
+    <!-- ---------- After ---------- -->
+    <section class="window">
+      <div class="wchrome wchrome-good">
+        <span class="lights"><i class="light r"></i><i class="light y"></i><i class="light g"></i></span>
+        <span class="wchrome-text">✓ 走完 /ui-design + 脚本检查：统一变量 · 唯一主操作 · 术语与状态齐全</span>
+      </div>
+
+      <div class="wbody after-body">
+        <aside class="a-side">
+          <div class="a-brand">
+            <span class="a-logo">券</span>
+            <span class="a-brand-name">领券后台</span>
+          </div>
+          <nav class="a-nav">
+            <div class="a-nav-item active">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round">
+                <rect x="1.9" y="3.2" width="12.2" height="9.6" rx="1.6"/>
+                <path d="M9.7 3.2v9.6" stroke-dasharray="1.5 1.7"/>
+              </svg>
+              活动管理
+            </div>
+            <div class="a-nav-item">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+                <path d="M5.6 4.5h8M5.6 8h8M5.6 11.5h8"/>
+                <circle cx="2.9" cy="4.5" r=".85" fill="currentColor" stroke="none"/>
+                <circle cx="2.9" cy="8" r=".85" fill="currentColor" stroke="none"/>
+                <circle cx="2.9" cy="11.5" r=".85" fill="currentColor" stroke="none"/>
+              </svg>
+              优惠券记录
+            </div>
+            <div class="a-nav-item">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+                <path d="M2.6 13V9.6M6.4 13V6.2M10.2 13V8.4M14 13V3.6"/>
+              </svg>
+              数据概览
+            </div>
+          </nav>
+          <div class="a-sidefoot"><i></i>数据已同步</div>
+        </aside>
+
+        <main class="a-main">
+          <div class="a-header">
+            <div>
+              <div class="a-title">活动管理</div>
+              <div class="a-sub">创建活动、发放优惠券并跟踪使用情况</div>
+            </div>
+            <div class="a-actions">
+              <button class="a-btn ghost">导出</button>
+              <button class="a-btn primary">+ 新建活动</button>
+            </div>
+          </div>
+
+          <div class="a-metrics">
+            <div class="a-metric">
+              <div class="m-label">进行中活动</div>
+              <div class="m-value">3</div>
+            </div>
+            <div class="a-metric">
+              <div class="m-label">已发放优惠券</div>
+              <div class="m-value">1,280</div>
+            </div>
+            <div class="a-metric">
+              <div class="m-label">今日已使用</div>
+              <div class="m-value">416</div>
+            </div>
+          </div>
+
+          <div class="a-tablecard">
+            <table class="a-table">
+              <colgroup>
+                <col style="width:100px">
+                <col>
+                <col style="width:76px">
+                <col style="width:88px">
+                <col style="width:110px">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>活动编号</th>
+                  <th>活动名称</th>
+                  <th class="num">剩余件数</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="a-id">ACT-2026-01</span></td>
+                  <td><span class="a-name">春季满减券</span></td>
+                  <td class="num">120</td>
+                  <td><span class="a-pill ok"><span class="sym">✓</span>未使用</span></td>
+                  <td><span class="row-actions"><button class="a-link">使用优惠券</button><button class="a-link muted">查看</button></span></td>
+                </tr>
+                <tr>
+                  <td><span class="a-id">ACT-2026-02</span></td>
+                  <td><span class="a-name">新人专享券</span></td>
+                  <td class="num">58</td>
+                  <td><span class="a-pill run"><span class="sym">▶</span>进行中</span></td>
+                  <td><span class="row-actions"><button class="a-link">使用优惠券</button><button class="a-link muted">查看</button></span></td>
+                </tr>
+                <tr>
+                  <td><span class="a-id">ACT-2026-03</span></td>
+                  <td><span class="a-name">会员周末券</span></td>
+                  <td class="num">0</td>
+                  <td><span class="a-pill done"><span class="sym">—</span>已领完</span></td>
+                  <td><span class="row-actions"><button class="a-link muted">查看</button><button class="a-link danger">删除</button></span></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="a-tablefoot">
+              <span>共 3 个活动 · 最近 30 天</span>
+              <span>第 1 / 1 页</span>
+            </div>
+          </div>
+
+          <div class="a-confirm">
+            <div class="c-title">确认删除活动 ACT-2026-03？</div>
+            <div class="c-body">删除后无法恢复，历史领券记录仍会保留。</div>
+            <div class="c-btns">
+              <button class="c-btn c-cancel">取消</button>
+              <button class="c-btn c-danger">确认删除</button>
+            </div>
+          </div>
+        </main>
+      </div>
+    </section>
+
+  </section>
+
+  <!-- ================= 脚本实扫 ================= -->
+  <section class="scanrow">
+    <div class="scan scan-bad">
+      <div class="scan-label"><i></i>机械脚本实扫（Before）</div>
+      <div class="scan-out">check_ui_tokens.py → 命中 <b>廉价紫蓝渐变 + 5 处硬编码彩色色值</b> ｜ check_terms.py → 命中 <b>原始术语「券码核销」</b></div>
+    </div>
+    <div class="scan scan-good">
+      <div class="scan-label"><i></i>机械脚本实扫（After）</div>
+      <div class="scan-out">check_ui_tokens.py → <b>0 违规通过（全部使用主题变量）</b> ｜ check_terms.py → <b>0 命中通过（界面术语统一）</b></div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>
