@@ -4,19 +4,22 @@
     "name": "blue",
     "url": "https://github.com/betterblueblue"
   },
-  "description": "Blue SkillHub 的 AI 编码技能，作为可安装的 Claude Code 插件。",
+  "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更护栏、路由与提示词打磨。",
   "plugins": [
     {
       "name": "blue-skillhub",
       "source": "./",
-      "description": "意图锚定链路、变更影响分析、项目摸底、律刃行为规则等面向真实工程的 AI 编码技能。",
+      "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更护栏、路由与提示词打磨。",
       "category": "engineering",
       "keywords": [
         "engineering",
         "skills",
-        "intent",
-        "impact-analysis",
-        "pathfinder"
+        "multi-agent",
+        "spec",
+        "ui-design",
+        "adversarial-verification",
+        "impact-guard",
+        "prompt-refiner"
       ]
     }
   ]

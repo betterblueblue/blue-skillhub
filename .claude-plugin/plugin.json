@@ -1,7 +1,7 @@
 {
   "name": "blue-skillhub",
-  "version": "0.1.28",
-  "description": "Blue SkillHub 的 AI 编码技能：意图锚定链路（intent-chain）、现有系统变更影响分析（impact）、陌生项目结构总览（pathfinder）、律刃行为规则等。面向真实工程，不是氛围编程。",
+  "version": "2.0.0",
+  "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更护栏、路由与提示词打磨。",
   "author": {
     "name": "blue",
     "url": "https://github.com/betterblueblue"
@@ -12,26 +12,20 @@
   "keywords": [
     "engineering",
     "skills",
-    "intent",
-    "impact-analysis",
-    "pathfinder",
-    "tdd",
-    "code-review",
-    "ruleblade"
+    "multi-agent",
+    "spec",
+    "ui-design",
+    "adversarial-verification",
+    "impact-guard",
+    "prompt-refiner"
   ],
   "skills": [
     "./skills/ask-blue",
-    "./skills/prompt-refiner",
-    "./skills/ruleblade",
-    "./skills/pathfinder",
-    "./skills/impact",
-    "./skills/intent-anchor",
-    "./skills/intent-prd",
-    "./skills/intent-design",
-    "./skills/intent-visual",
-    "./skills/intent-issues",
-    "./skills/intent-dev",
-    "./skills/intent-adversarial",
-    "./skills/intent-verify"
+    "./skills/spec-brief",
+    "./skills/ui-design",
+    "./skills/wave-dispatch",
+    "./skills/verify-adversarial",
+    "./skills/impact-guard",
+    "./skills/prompt-refiner"
   ]
 }

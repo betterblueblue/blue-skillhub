@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>界面风格样张</title>
+<!-- 单文件样张：不引用外部字体、图片或脚本，双击本地浏览器即可打开。
+     给用户挑方向时，把三套主题的中文名和配色改成贴合项目的真实内容。
+     定稿后删掉顶部方向切换条，只保留选中的那套主题即可。 -->
+<style>
+/* 默认变量（方向 A · 清爽冷灰工具），所有颜色写进变量，方便整体替换。
+   画布 #F6F8FB 主导，边框 #E2E7F0 撑骨架，强调色只给主操作；阴影用冷灰染色。 */
+:root {
+  --color-bg:#F6F8FB; --color-surface:#FFFFFF; --color-surface-raised:#FFFFFF; --color-text:#1F2329;
+  --color-text-muted:#646A73; --color-border:#E2E7F0;
+  --color-accent:#1664FF; --color-accent-hover:#0E4FD1;
+  --color-success:#18B566; --color-warning:#FF8800; --color-danger:#F53F3F;
+  --font-stack:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  --radius-card:10px; --radius-btn:6px; --shadow-card:0 1px 3px rgba(15,23,42,0.06);
+}
+/* 方向 B · 专业深色工作台：深灰底，卡片逐级提亮表达层级，强调色克制不过曝 */
+[data-theme="dark"] {
+  --color-bg:#13161C; --color-surface:#1B2029; --color-surface-raised:#232936; --color-text:#E8EAED;
+  --color-text-muted:#9AA0A6; --color-border:#343B48;
+  --color-accent:#6C9BEA; --color-accent-hover:#8AB2F2;
+  --color-success:#34C77B; --color-warning:#FFA53D; --color-danger:#FF6B6B;
+  --radius-card:8px; --shadow-card:0 1px 3px rgba(0,0,0,0.25);
+}
+/* 方向 C · 温暖编辑风：暖灰底，暖棕边框，阴影用暖棕染色 */
+[data-theme="warm"] {
+  --color-bg:#FAF7F2; --color-surface:#FFFFFF; --color-surface-raised:#FFFFFF; --color-text:#2E2A26;
+  --color-text-muted:#7A7269; --color-border:#E8DFD3;
+  --color-accent:#B4552E; --color-accent-hover:#98441F;
+  --color-success:#4C8A56; --color-warning:#C98A21; --color-danger:#C0392B;
+  --radius-card:4px; --radius-btn:4px; --shadow-card:0 1px 3px rgba(46,42,38,0.06);
+}
+* { box-sizing:border-box; }
+body { margin:0; padding:24px; background:var(--color-bg); color:var(--color-text);
+  font-family:var(--font-stack); font-size:14px; line-height:1.5; transition:background 0.2s,color 0.2s; }
+.wrap { max-width:900px; margin:0 auto; }
+/* 顶部方向切换条：定稿后删掉这一块 */
+.switcher { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:12px 16px;
+  margin-bottom:20px; background:var(--color-surface); border:1px solid var(--color-border); border-radius:var(--radius-card); }
+.switcher strong { margin-right:4px; }
+.switcher button { padding:6px 12px; border:1px solid var(--color-border); border-radius:var(--radius-btn);
+  background:transparent; color:var(--color-text-muted); cursor:pointer; font-family:inherit; font-size:13px; }
+.switcher button[aria-pressed="true"] { border-color:var(--color-accent); color:var(--color-accent); }
+/* 灰度自检：临时去掉颜色，核对主按钮、标题、正文、辅助文字的层级是否依然分明 */
+html.gray-mode .wrap, html.gray-mode .overlay, html.gray-mode .toast { filter:grayscale(100%); }
+/* 迷你页面预览：导航 + 主操作 + 筛选 + 数据列表 */
+.page { background:var(--color-surface); border:1px solid var(--color-border);
+  border-radius:var(--radius-card); box-shadow:var(--shadow-card); overflow:hidden; margin-bottom:24px; }
+.topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px; border-bottom:1px solid var(--color-border); }
+.brand { font-weight:600; font-size:16px; }
+.topnav { display:flex; gap:16px; color:var(--color-text-muted); font-size:13px; }
+.topnav span:first-child { color:var(--color-accent); }
+.body { padding:20px; }
+.page-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.page-head h1 { font-size:20px; margin:0; }
+.page-head p { margin:4px 0 0; color:var(--color-text-muted); }
+/* 主按钮全页只有一个，次按钮用描边样式区分 */
+.btn { padding:8px 16px; border:1px solid transparent; border-radius:var(--radius-btn);
+  font-family:inherit; font-size:13px; cursor:pointer; white-space:nowrap; }
+.btn-primary { background:var(--color-accent); color:#FFFFFF; }
+.btn-primary:hover { background:var(--color-accent-hover); }
+.btn-primary:active { transform:translateY(1px); filter:brightness(0.96); }
+.btn-primary:disabled { opacity:0.6; cursor:not-allowed; }
+.btn-outline { background:transparent; border-color:var(--color-border); color:var(--color-text); }
+.btn-outline:active { transform:translateY(1px); background:var(--color-bg); }
+.btn-danger { background:var(--color-danger); color:#FFFFFF; }
+.btn:focus-visible { outline:2px solid var(--color-accent); outline-offset:2px; }
+.filters { display:flex; gap:8px; flex-wrap:wrap; margin:16px 0; }
+.filters input,.filters select { padding:8px 10px; border:1px solid var(--color-border);
+  border-radius:var(--radius-btn); background:var(--color-surface); color:var(--color-text); font-family:inherit; font-size:13px; }
+.list { display:grid; gap:10px; }
+.row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px;
+  border:1px solid var(--color-border); border-radius:var(--radius-card); }
+.row-title { font-weight:500; }
+.row-meta { color:var(--color-text-muted); font-size:12px; margin-top:2px; max-width:65ch; }
+/* 数字列用等宽数字，逐行对齐、更新时不抖动 */
+.row-num { font-variant-numeric:tabular-nums; font-family:var(--font-mono); font-size:13px; white-space:nowrap; color:var(--color-text); }
+/* 状态标签：颜色之外还带文字和小图形，去掉颜色也能分清 */
+.tag { font-size:12px; padding:2px 9px; border-radius:999px; border:1px solid var(--color-border); white-space:nowrap; }
+.tag-doing { color:var(--color-text); background:var(--color-bg); }
+.tag-done { color:var(--color-success); border-color:var(--color-success); }
+.tag-doing::before { content:"▶ "; }
+.tag-done::before { content:"✓ "; }
+/* 色板和字号条：给用户看规范里的实际数值 */
+.tokens { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+.swatch { width:44px; height:44px; border-radius:var(--radius-btn); border:1px solid var(--color-border); }
+.type-sample { display:flex; align-items:baseline; flex-wrap:wrap; gap:16px; margin-top:12px; }
+.type-sample .h1 { font-size:28px; font-weight:600; }
+.type-sample .h2 { font-size:18px; font-weight:600; }
+.type-sample .text { font-size:14px; }
+.type-sample .cap { font-size:12px; color:var(--color-text-muted); }
+.type-sample .mono { font-family:var(--font-mono); font-size:13px; }
+/* 5 种页面状态演示区 */
+.demo h2 { font-size:16px; margin:0 0 12px; }
+.state-tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.state-tabs button { padding:6px 12px; border:1px solid var(--color-border); border-radius:var(--radius-btn);
+  background:var(--color-surface); color:var(--color-text); cursor:pointer; font-family:inherit; font-size:13px; }
+.state-tabs button[aria-selected="true"] { border-color:var(--color-accent); color:var(--color-accent); }
+.panel { min-height:130px; padding:16px; border:1px solid var(--color-border); border-radius:var(--radius-card); background:var(--color-surface); }
+.state-view { display:none; }
+.state-view.active { display:block; }
+.empty-box { text-align:center; padding:16px; color:var(--color-text-muted); }
+.empty-box .btn { margin-top:12px; }
+.error-box { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.error-box span { color:var(--color-danger); }
+.field { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; margin-top:16px; }
+.field input { padding:8px 10px; border:1px solid var(--color-border); border-radius:var(--radius-btn); background:var(--color-surface); color:var(--color-text); font-family:inherit; font-size:13px; }
+.field input.invalid { border-color:var(--color-danger); }
+.field .err { width:100%; color:var(--color-danger); font-size:12px; display:none; }
+.field .err.show { display:block; }
+/* 加载骨架：尺寸和正常态一致，不引起页面跳动 */
+.skeleton { height:52px; border-radius:var(--radius-card); margin-bottom:10px; background:var(--color-border); animation:breathe 1.2s ease-in-out infinite; }
+@keyframes breathe { 0%,100% { opacity:0.4; } 50% { opacity:0.8; } }
+/* 确认弹窗与轻提示 */
+.overlay { position:fixed; inset:0; background:rgba(0,0,0,0.4); display:none; align-items:center; justify-content:center; padding:16px; }
+.overlay.open { display:flex; }
+/* 弹窗属浮层，用再提亮一档的表面色，在深色模式下层级更清楚 */
+.modal { width:100%; max-width:360px; padding:20px; background:var(--color-surface-raised); border:1px solid var(--color-border); border-radius:var(--radius-card); }
+.modal h3 { margin:0 0 8px; font-size:16px; }
+.modal p { margin:0 0 16px; color:var(--color-text-muted); }
+.modal-actions { display:flex; justify-content:flex-end; gap:8px; }
+.toast { position:fixed; left:50%; bottom:32px; transform:translateX(-50%); padding:10px 18px;
+  border-radius:var(--radius-btn); background:var(--color-text); color:var(--color-bg);
+  opacity:0; pointer-events:none; transition:opacity 0.2s; font-size:13px; }
+.toast.show { opacity:1; }
+/* 移动端：导航收起、列表单列、按钮占满行宽 */
+@media (max-width:600px) {
+  body { padding:12px; }
+  .topnav { display:none; }
+  .body { padding:14px; }
+  .row { flex-direction:column; align-items:flex-start; }
+  .page-head .btn { width:100%; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- 方向切换：定稿后删掉 -->
+<div class="switcher">
+  <strong>挑方向：</strong>
+  <button type="button" data-set-theme="a" aria-pressed="true">方向 A · 清爽工具</button>
+  <button type="button" data-set-theme="dark" aria-pressed="false">方向 B · 专业深色工作台</button>
+  <button type="button" data-set-theme="warm" aria-pressed="false">方向 C · 温暖编辑风</button>
+  <button type="button" id="grayToggle" aria-pressed="false" style="margin-left:auto;">灰度自检</button>
+</div>
+
+<!-- 迷你页面预览 -->
+<section class="page">
+  <div class="topbar">
+    <div class="brand">示例产品</div>
+    <nav class="topnav"><span>工作台</span><span>项目</span><span>设置</span></nav>
+  </div>
+  <div class="body">
+    <div class="page-head">
+      <div><h1>项目列表</h1><p>一个页面只保留一个主操作</p></div>
+      <button class="btn btn-primary" type="button" id="newBtn">新建项目</button>
+    </div>
+    <div class="filters">
+      <input type="text" placeholder="搜索项目名称" aria-label="搜索项目名称">
+      <select aria-label="状态筛选"><option>全部状态</option><option>进行中</option><option>已完成</option></select>
+      <button class="btn btn-outline" type="button">筛选</button>
+    </div>
+    <div class="list">
+      <div class="row"><div><div class="row-title">官网改版</div><div class="row-meta">更新于 3 天前，任务数 12。这是一段较长的说明文字，用来演示长文容器限制行宽后依然容易阅读。</div></div><span class="row-num">12 项</span><span class="tag tag-doing">进行中</span></div>
+      <div class="row"><div><div class="row-title">移动端适配</div><div class="row-meta">更新于 1 周前，任务数 8。</div></div><span class="row-num">8 项</span><span class="tag tag-doing">进行中</span></div>
+      <div class="row"><div><div class="row-title">帮助中心文案</div><div class="row-meta">更新于 2 周前，任务数 5。</div></div><span class="row-num">5 项</span><span class="tag tag-done">已完成</span></div>
+    </div>
+    <div class="tokens" aria-label="色板">
+      <div class="swatch" style="background:var(--color-bg)" title="画布底色"></div>
+      <div class="swatch" style="background:var(--color-surface)" title="卡片表面色"></div>
+      <div class="swatch" style="background:var(--color-text)" title="主文字"></div>
+      <div class="swatch" style="background:var(--color-border)" title="边框"></div>
+      <div class="swatch" style="background:var(--color-accent)" title="主强调色"></div>
+      <div class="swatch" style="background:var(--color-success)" title="成功色"></div>
+      <div class="swatch" style="background:var(--color-warning)" title="警告色"></div>
+      <div class="swatch" style="background:var(--color-danger)" title="危险色"></div>
+    </div>
+    <div class="type-sample">
+      <span class="h1">大标题 28</span><span class="h2">小标题 18</span>
+      <span class="text">正文 14</span><span class="cap">辅助说明 12</span><span class="mono">1234 等宽</span>
+    </div>
+  </div>
+</section>
+
+<!-- 5 种页面状态演示区 -->
+<section class="demo">
+  <h2>点一点，看页面五种状态</h2>
+  <div class="state-tabs" role="tablist">
+    <button type="button" data-state="normal" aria-selected="true">正常态</button>
+    <button type="button" data-state="loading" aria-selected="false">加载态</button>
+    <button type="button" data-state="empty" aria-selected="false">空态</button>
+    <button type="button" data-state="error" aria-selected="false">报错态</button>
+  </div>
+  <div class="panel">
+    <div class="state-view active" data-view="normal">
+      <div class="row" style="margin-bottom:10px"><div><div class="row-title">示例记录一条</div><div class="row-meta">这里是正常态的内容</div></div><span class="tag tag-done">正常</span></div>
+      <div class="field">
+        <input type="text" id="nameInput" placeholder="填个名字试试校验" aria-label="名字">
+        <button class="btn btn-outline" type="button" id="checkBtn">提交校验</button>
+        <div class="err" id="nameErr">名字不能为空，请先填写。</div>
+      </div>
+      <div class="field" style="margin-top:10px">
+        <button class="btn btn-primary" type="button" id="submitBtn">提交（演示防连点）</button>
+        <button class="btn btn-outline" type="button" id="deleteBtn">删除（演示二次确认）</button>
+      </div>
+    </div>
+    <div class="state-view" data-view="loading">
+      <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+    </div>
+    <div class="state-view" data-view="empty">
+      <div class="empty-box">这里还没有内容。<br><button class="btn btn-primary" type="button" id="guideBtn">去新建一条</button></div>
+    </div>
+    <div class="state-view" data-view="error">
+      <div class="error-box"><span>加载失败，请检查网络后重试。</span><button class="btn btn-outline" type="button" id="retryBtn">重试</button></div>
+    </div>
+  </div>
+</section>
+</div>
+
+<!-- 删除二次确认弹窗：按 Esc 或点遮罩关闭 -->
+<div class="overlay" id="confirmOverlay" role="dialog" aria-modal="true" aria-label="删除确认">
+  <div class="modal">
+    <h3>确认删除这条记录？</h3>
+    <p>删除以后不能恢复，请先想清楚。</p>
+    <div class="modal-actions">
+      <button class="btn btn-outline" type="button" id="cancelDel">取消</button>
+      <button class="btn btn-danger" type="button" id="confirmDel">确认删除</button>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast">操作成功</div>
+
+<script>
+/* 切主题：只改外层 data-theme，样式全靠变量跟着变 */
+var themeButtons = document.querySelectorAll('[data-set-theme]');
+themeButtons.forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var key = btn.getAttribute('data-set-theme');
+    if (key === 'a') { document.body.removeAttribute('data-theme'); }
+    else { document.body.setAttribute('data-theme', key); }
+    themeButtons.forEach(function (b) { b.setAttribute('aria-pressed', String(b === btn)); });
+  });
+});
+/* 灰度自检：再点一次关闭 */
+var grayToggle = document.getElementById('grayToggle');
+grayToggle.addEventListener('click', function () {
+  var on = document.documentElement.classList.toggle('gray-mode');
+  grayToggle.setAttribute('aria-pressed', String(on));
+});
+/* 切换 5 种页面状态 */
+var stateButtons = document.querySelectorAll('[data-state]');
+var views = document.querySelectorAll('.state-view');
+function showState(name) {
+  views.forEach(function (v) { v.classList.toggle('active', v.getAttribute('data-view') === name); });
+  stateButtons.forEach(function (b) { b.setAttribute('aria-selected', String(b.getAttribute('data-state') === name)); });
+}
+stateButtons.forEach(function (b) { b.addEventListener('click', function () { showState(b.getAttribute('data-state')); }); });
+/* 表单校验 */
+var nameInput = document.getElementById('nameInput');
+var nameErr = document.getElementById('nameErr');
+document.getElementById('checkBtn').addEventListener('click', function () {
+  var bad = nameInput.value.trim() === '';
+  nameInput.classList.toggle('invalid', bad);
+  nameErr.classList.toggle('show', bad);
+  if (!bad) { showToast('校验通过'); }
+});
+/* 提交中禁用按钮，防止重复点 */
+var submitBtn = document.getElementById('submitBtn');
+submitBtn.addEventListener('click', function () {
+  submitBtn.disabled = true; submitBtn.textContent = '提交中…';
+  setTimeout(function () { submitBtn.disabled = false; submitBtn.textContent = '提交（演示防连点）'; showToast('操作成功'); }, 1200);
+});
+/* 删除二次确认，Esc 或点遮罩关闭 */
+var overlay = document.getElementById('confirmOverlay');
+function closeModal() { overlay.classList.remove('open'); }
+document.getElementById('deleteBtn').addEventListener('click', function () { overlay.classList.add('open'); });
+document.getElementById('cancelDel').addEventListener('click', closeModal);
+document.getElementById('confirmDel').addEventListener('click', function () { closeModal(); showToast('已删除'); });
+overlay.addEventListener('click', function (e) { if (e.target === overlay) { closeModal(); } });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeModal(); } });
+/* 空态和报错态的按钮 */
+document.getElementById('guideBtn').addEventListener('click', function () { showState('normal'); showToast('已新建一条'); });
+document.getElementById('retryBtn').addEventListener('click', function () { showState('loading'); setTimeout(function () { showState('normal'); }, 900); });
+document.getElementById('newBtn').addEventListener('click', function () { showToast('新建入口已触发'); });
+/* 轻提示：约 3 秒自动消失 */
+var toast = document.getElementById('toast');
+var toastTimer;
+function showToast(text) {
+  toast.textContent = text; toast.classList.add('show'); clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 3000);
+}
+</script>
+</body>
+</html>

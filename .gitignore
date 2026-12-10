@@ -4,27 +4,15 @@ __pycache__/
 node_modules/
 mcps/
 
-# === blue-interview skill（待开源，暂不入库）===
+# === blue-interview（只留本地，不入库）===
 skills/blue-interview/
+docs/*blue-interview*
+archive/v1/docs/plans/*blue-interview*
 
 # === 测试产物（e2e fixtures + 克隆项目）===
 # 默认忽略、逐个放行：新增技能必须在下面加一行放行，否则测试文件会被静默忽略。
 # tests/test_skill_tests_tracked.py 会检查这件事。
 skills/*/tests/
-!skills/_common/tests/
-!skills/intent-anchor/tests/
-!skills/intent-anchor/tests/test_intent_validate.py
-!skills/intent-prd/tests/
-!skills/intent-design/tests/
-!skills/intent-visual/tests/
-!skills/intent-issues/tests/
-!skills/intent-dev/tests/
-!skills/intent-adversarial/tests/
-!skills/intent-verify/tests/
-!skills/pathfinder/tests/
-!skills/pathfinder/tests/fixtures/degradation-trap/.env
-!skills/impact/tests/
-skills/impact/tests/e2e/workdirs/
 !skills/whydump/tests/
 !skills/wordmirror/tests/
 test-projects/
