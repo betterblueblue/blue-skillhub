@@ -15,6 +15,7 @@ archive/v1/docs/plans/*blue-interview*
 skills/*/tests/
 !skills/whydump/tests/
 !skills/wordmirror/tests/
+archive/v1/skills/impact/tests/e2e/workdirs/
 test-projects/
 
 # === 控制变量实验临时产物(skill 提取 / 跑出的 map)===

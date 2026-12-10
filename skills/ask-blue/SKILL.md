@@ -1,6 +1,6 @@
 ---
 name: ask-blue
-description: Blue SkillHub 入口路由。用户想做 0→1 新项目、改老系统、上线前独立验收或给子代理加护栏时，按处境指路。
+description: Blue SkillHub 入口路由。用户想做 0→1 新项目、改老系统、上线前独立验收或给子代理立施工规矩时，按处境指路。
 disable-model-invocation: true
 allowed-tools: Read
 ---
@@ -20,7 +20,7 @@ allowed-tools: Read
 | 改老系统，普通小改 | 直接干，改完按项目已有命令验证 |
 | 改老系统，高危改动（改表、权限、删对外字段、不可逆操作） | `impact-guard`，确认边界和风险后再动 |
 | 代码已写完，上线前独立验收 | `verify-adversarial`，不需要前置文档 |
-| 要给子代理加护栏 | 任务书末尾内嵌 `../_shared/worker-rules.md` |
+| 派活给子代理，想防止它乱改文件或虚报测试通过 | 任务书末尾内嵌 `../_shared/worker-rules.md` |
 
 ## 路由时注意
 

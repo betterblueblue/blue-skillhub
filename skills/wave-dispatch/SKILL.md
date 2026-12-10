@@ -46,7 +46,7 @@ python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_scope_drift.py" --spec <SPE
 
 第二条检查用来防止已放弃或推迟的能力重新出现。校验脚本随 `../_shared/scripts/` 安装；如果找不到脚本，先停下来补齐安装再派发。
 
-## 3. 任务书带上紧箍咒
+## 3. 任务书附上子代理施工守则
 
 用 `templates/TASK-BRIEF.md` 给每个子代理写一份任务书。每份都要写清：
 
