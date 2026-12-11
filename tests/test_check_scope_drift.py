@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "_shared" / "scripts"
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "wave-dispatch" / "scripts"
 
 
 def load_module():

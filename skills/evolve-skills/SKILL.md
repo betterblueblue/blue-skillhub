@@ -7,7 +7,7 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 
 # 技能复盘升级
 
-开始前先读 `../_shared/rules.md`，并按其中的要求执行。
+开始前先读 `references/rules.md`，并按其中的要求执行。
 
 ## 什么时候用
 
@@ -23,7 +23,7 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 
 ## 先判运行模式（避免改坏已安装插件）
 
-先看当前目录里有没有 `skills/_shared/scripts/check_v2_meta.py` 和 `tests/`，据此分两种模式。判不准时按模式 B 处理，宁可少改，也不要改错地方。
+先看当前目录里有没有 scripts/check_v2_meta.py 和 tests/，据此分两种模式。判不准时按模式 B 处理，宁可少改，也不要改错地方。
 
 ### 模式 A（源码仓模式）
 
@@ -46,10 +46,10 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 
 运行下面两条命令，把错题摆出来看：
 
-- `python "${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/log_lesson.py" summary`
-- `python "${CLAUDE_PLUGIN_ROOT}/skills/_shared/scripts/log_lesson.py" list --status open`
+- `python "${CLAUDE_SKILL_DIR}/scripts/log_lesson.py" summary`
+- `python "${CLAUDE_SKILL_DIR}/scripts/log_lesson.py" list --status open`
 
-没设置 `CLAUDE_PLUGIN_ROOT` 时，把路径换成实际安装位置，例如 `skills/_shared/scripts/log_lesson.py`。再运行 `list --status rejected` 看一眼，避免把用户以前明确拒绝过的建议又提一遍。
+没设置 `CLAUDE_SKILL_DIR` 时，把路径换成当前技能目录的 `scripts/log_lesson.py` 对应的实际安装位置。再运行 `list --status rejected` 看一眼，避免把用户以前明确拒绝过的建议又提一遍。
 
 读的时候为每条候选记录写下这些信息：错题 ID、问题现象、出现过几次、涉及哪些项目。
 
@@ -59,9 +59,9 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 
 对照现有脚本、对应的 `SKILL.md` 和 `tests/`，严格按从硬到软的顺序决定改哪里。能落在硬档位的，不要往软档位推。
 
-- **第 1 档（最优先）**：错误有明确的代码特征、正则特征或文件路径特征。直接改 `skills/impact-guard/hooks/high-risk-guard.py` 或 `skills/_shared/scripts/check_*.py`，并补单元测试。脚本能挡住的问题，不要靠文字提醒解决。
+- **第 1 档（最优先）**：错误有明确的代码特征、正则特征或文件路径特征。直接改 `skills/impact-guard/hooks/high-risk-guard.py`、各技能 `scripts/` 下的检查脚本或 `shared/scripts/check_ui_tokens.py`，并补单元测试。脚本能挡住的问题，不要靠文字提醒解决。
 - **第 2 档**：同类失误在至少 2 个项目里反复出现，且属于提问、派活或验收时的漏项。才改对应单个技能的 `SKILL.md` 或 `templates/`。只改出问题的那一个技能，不顺便改别的技能。
-- **第 3 档（最克制）**：跨技能的全局毛病，前两档都解决不了。才动 `skills/_shared/` 里的共享规则。共享规则影响所有技能，改动前要多问一句是否真的非改不可。
+- **第 3 档（最克制）**：跨技能的全局毛病，前两档都解决不了。才动 `shared/` 里的共享规则。改完 `shared/` 里的真源后，必须运行 `python scripts/sync_shared_assets.py` 同步到各技能目录内的副本。共享规则影响所有技能，改动前要多问一句是否真的非改不可。
 - 业务私有坑留在业务项目自己的 `CLAUDE.md` / `GEMINI.md`，绝不写进通用技能。
 
 ### 第三步：出《技能修改单》请用户拍板
@@ -78,7 +78,7 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 ### 第四步：先测后改、全量复验、更新账本
 
 - 涉及第 1 档脚本或 Hook 修改时，先在 `tests/` 补一条能复现旧误拦或漏拦的失败测试。确认它确实失败，再改代码。不许跳过失败测试直接改。
-- 改完必须亲手跑 `python skills/_shared/scripts/check_v2_meta.py`。这条命令检查 frontmatter、相对引用、违禁词和篇幅上限。
+- 改完必须亲手跑 `python scripts/check_v2_meta.py`。这条命令检查 frontmatter、相对引用、违禁词和篇幅上限。若改了 `shared/` 里的真源，先运行 `python scripts/sync_shared_assets.py` 同步。
 - 再跑全量 `pytest`，看退出码和失败用例，不只看最后一行。
 - 全部通过后，用 `log_lesson.py mark <id> --status applied|rejected|project_only --note "..."` 回写错题状态。applied 表示已改，rejected 表示不改，project_only 表示只记在本项目。
 - 未经用户明确指令，不执行 `git commit` 或 `git push`。

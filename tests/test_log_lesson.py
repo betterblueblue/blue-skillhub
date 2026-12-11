@@ -17,7 +17,7 @@ import pytest
 
 
 SCRIPTS_DIR = (
-    Path(__file__).resolve().parents[1] / "skills" / "_shared" / "scripts"
+    Path(__file__).resolve().parents[1] / "skills" / "evolve-skills" / "scripts"
 )
 SCRIPT_PATH = SCRIPTS_DIR / "log_lesson.py"
 TZ = timezone(timedelta(hours=8))

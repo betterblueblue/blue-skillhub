@@ -46,7 +46,7 @@
 
 1. 先在 `tests/` 补一条能复现旧误拦或漏拦的失败测试，确认它在改代码前是失败的。
 2. 再改代码。
-3. `python skills/_shared/scripts/check_v2_meta.py`
+3. `python scripts/check_v2_meta.py`（若改了 `shared/` 里的真源，先运行 `python scripts/sync_shared_assets.py` 同步）
 4. `pytest` 全量
 
 ## 7. 拍板确认

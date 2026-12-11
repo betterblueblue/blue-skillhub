@@ -55,7 +55,7 @@
 
 派工说明：
 
-- 交给子代理时，附 `../_shared/worker-rules.md` 全文。
+- 交给子代理时，附 `references/worker-rules.md` 全文。
 - 只按上面的允许修改文件清单派工，不写“相关文件自行判断”。
 - 如需工具自动拦截高危写入，可接入同目录的 `hooks/high-risk-guard.py`（PreToolUse Hook，只拦高危路径与破坏性命令）。
 

@@ -6,13 +6,13 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit, Bash, Task
 
 # 高危变更保护
 
-开始前先读 `../_shared/rules.md`，并按其中要求执行。
+开始前先读 `references/rules.md`，并按其中要求执行。
 
 这是给已有系统用的高危变更保护，不用于从零搭新项目。它不生成项目地图，不按技术栈塞固定清单，也不要求每次改动都写好几份文档。
 
 ## 第一步：先分档
 
-普通局部改动不用走本流程，直接按 `../_shared/rules.md` 干活，跑完测试就结束。包括以下情况：
+普通局部改动不用走本流程，直接按 `references/rules.md` 干活，跑完测试就结束。包括以下情况：
 
 - 改页面样式、文案或独立函数的小错误。
 - 补单元测试。
@@ -57,7 +57,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit, Bash, Task
 
 变更单必须包含：变更目标与命中高危项、影响面与调用方证据、业务岔路与用户原话、允许修改文件清单、禁止触碰区、回滚方案、定向验证清单。
 
-用户确认变更单后，才能动手。交给子代理修改时，任务书里要附上 `../_shared/worker-rules.md` 全文，并写清精确的允许修改文件清单和禁止触碰区。
+用户确认变更单后，才能动手。交给子代理修改时，任务书里要附上 `references/worker-rules.md` 全文，并写清精确的允许修改文件清单和禁止触碰区。
 
 如果需要工具自动拦住高危写入，可以接入同目录的 `hooks/high-risk-guard.py`（作为 PreToolUse Hook 使用，只拦数据库结构、权限认证和破坏性命令，不打扰普通源码修改）。
 

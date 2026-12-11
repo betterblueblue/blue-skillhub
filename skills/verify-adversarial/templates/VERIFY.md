@@ -108,7 +108,7 @@
 
 ## 6. 术语与范围抽检
 
-- 术语检查命令：`python "../_shared/scripts/check_terms.py" --spec <SPEC.md 路径> --root <项目根目录>`（无 SPEC 时用 `--terms "术语1,术语2" --root <项目根目录>`；相对路径以当前 `SKILL.md` 所在目录为基准）
+- 术语检查命令：`python "${CLAUDE_SKILL_DIR}/scripts/check_terms.py" --spec <SPEC.md 路径> --root <项目根目录>`（无 SPEC 时用 `--terms "术语1,术语2" --root <项目根目录>`；`${CLAUDE_SKILL_DIR}` 未设置时，换成当前技能目录的 `scripts/check_terms.py` 对应的绝对目录路径）
 - 退出码：{真实退出码；脚本不存在时写明路径和缺失情况}
 - 原始输出摘录：
 

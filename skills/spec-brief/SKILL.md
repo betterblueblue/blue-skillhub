@@ -10,7 +10,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit
 
 中小项目只需要 `SPEC.md`。复杂大项目在 `SPEC.md` 确认之后、进入分波派工之前，按需再补一份技术设计文档 `.v2/DESIGN.md`；用户指定其他路径时按用户要求保存。
 
-开始工作前，先读 `../_shared/rules.md`，并按其中要求执行。
+开始工作前，先读 `references/rules.md`，并按其中要求执行。
 
 ## 适用范围
 

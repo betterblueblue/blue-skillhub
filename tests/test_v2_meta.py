@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "skills" / "_shared" / "scripts"
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 
 
 def load_module():
@@ -55,7 +55,7 @@ def create_skill(
 def test_default_root_is_v2_directory():
     args = v2_meta.build_parser().parse_args([])
     root = Path(args.root)
-    assert root == Path(v2_meta.__file__).resolve().parents[3]
+    assert root == Path(v2_meta.__file__).resolve().parents[1]
     assert (root / "skills").is_dir()
 
 
@@ -66,24 +66,56 @@ def test_valid_skill_passes(tmp_path):
     assert result.checked_skills == 1
 
 
-def test_shared_reference_is_checked(tmp_path):
+def test_internal_reference_is_checked(tmp_path):
     create_skill(
         tmp_path,
-        body="# 演示\n\n参考 `../_shared/rules.md`。\n",
+        body="# 演示\n\n参考 `references/rules.md`，运行 `scripts/tool.py`。\n",
+        create_template=False,
     )
-    write_file(tmp_path, "skills/_shared/rules.md", "# 公共规则\n")
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    joined = "\n".join(result.errors)
+    assert "references/rules.md" in joined
+    assert "scripts/tool.py" in joined
+    assert "引用的文件不存在" in joined
+
+    write_file(tmp_path, "skills/demo/references/rules.md", "# 规则\n")
+    write_file(tmp_path, "skills/demo/scripts/tool.py", "# 工具\n")
     result = v2_meta.check_v2(tmp_path)
     assert not result.failed, result.errors
 
 
-def test_missing_shared_reference_fails(tmp_path):
+def test_cross_skill_parent_reference_is_blocked(tmp_path):
+    create_skill(
+        tmp_path,
+        name="other",
+        body="# 其他技能\n",
+        create_template=False,
+    )
+    write_file(tmp_path, "skills/_shared/rules.md", "# 公共规则\n")
+    write_file(tmp_path, "skills/other/foo.md", "# 其他文件\n")
+
     create_skill(
         tmp_path,
         body="# 演示\n\n参考 `../_shared/rules.md`。\n",
+        create_template=False,
     )
     result = v2_meta.check_v2(tmp_path)
     assert result.failed
-    assert "引用的文件不存在" in "\n".join(result.errors)
+    joined = "\n".join(result.errors)
+    assert "自包含" in joined
+    assert "../_shared/rules.md" in joined
+
+    create_skill(
+        tmp_path,
+        body="# 演示\n\n参考 `../other/foo.md`。\n",
+        create_template=False,
+    )
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    joined = "\n".join(result.errors)
+    assert "自包含" in joined
+    assert "../other/foo.md" in joined
 
 
 def test_shared_reference_without_parent_prefix_fails(tmp_path):
@@ -94,7 +126,9 @@ def test_shared_reference_without_parent_prefix_fails(tmp_path):
     write_file(tmp_path, "skills/_shared/worker-rules.md", "# 公共规则\n")
     result = v2_meta.check_v2(tmp_path)
     assert result.failed
-    assert "_shared/worker-rules.md" in "\n".join(result.errors)
+    joined = "\n".join(result.errors)
+    assert "_shared/worker-rules.md" in joined
+    assert "自包含" in joined
 
 
 def test_python_script_reference_is_checked(tmp_path):
@@ -563,10 +597,12 @@ def test_core_skill_over_char_limit_fails(tmp_path):
 def test_shared_rule_over_limit_fails(tmp_path):
     create_skill(tmp_path)
     rules = "# 公共规则\n" + "\n".join(f"- 规则 {index}" for index in range(30)) + "\n"
-    write_file(tmp_path, "skills/_shared/rules.md", rules)
+    write_file(tmp_path, "shared/rules.md", rules)
     result = v2_meta.check_v2(tmp_path)
     assert result.failed
-    assert "skills/_shared/rules.md" in "\n".join(result.errors)
+    joined = "\n".join(result.errors)
+    assert "shared/rules.md" in joined
+    assert "行数" in joined
 
 
 def test_utility_skill_is_exempt_from_size_limit(tmp_path):
@@ -592,7 +628,9 @@ def test_evolve_skills_and_manifest_registered():
     template_path = (
         repo_root / "skills" / "evolve-skills" / "templates" / "EVOLVE-PLAN.md"
     )
-    lesson_path = repo_root / "skills" / "_shared" / "scripts" / "log_lesson.py"
+    lesson_path = (
+        repo_root / "skills" / "evolve-skills" / "scripts" / "log_lesson.py"
+    )
 
     for path in (skill_path, template_path, lesson_path):
         assert path.exists(), f"缺少文件：{path}"
@@ -603,3 +641,57 @@ def test_evolve_skills_and_manifest_registered():
         (repo_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
     )
     assert "./skills/evolve-skills" in plugin["skills"]
+    assert not (repo_root / "skills" / "_shared").exists()
+
+
+def test_synced_assets_drift_fails_and_sync_fixes(tmp_path):
+    for name in (
+        "ask-blue",
+        "spec-brief",
+        "ui-design",
+        "wave-dispatch",
+        "verify-adversarial",
+        "impact-guard",
+        "evolve-skills",
+    ):
+        create_skill(
+            tmp_path,
+            name=name,
+            body="# 演示\n",
+            create_template=False,
+        )
+
+    write_file(tmp_path, "shared/rules.md", "# 公共规则\n\n- 规则一\n")
+    write_file(tmp_path, "shared/worker-rules.md", "# 协作规则\n")
+    write_file(tmp_path, "shared/brain-rules.md", "# 主控规则\n")
+    write_file(tmp_path, "shared/scripts/check_ui_tokens.py", "# 脚本\n")
+
+    # 副本还没生成时，检查必须失败并提示运行同步脚本。
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    joined = "\n".join(result.errors)
+    assert "缺少共享文件副本" in joined
+    assert "sync_shared_assets.py" in joined
+
+    # 运行同步后副本齐全，检查通过。
+    sync_module = v2_meta.load_sync_module()
+    assert sync_module is not None
+    updated, unchanged = sync_module.sync_assets(tmp_path)
+    assert updated == 12
+    assert unchanged == 0
+
+    result = v2_meta.check_v2(tmp_path)
+    assert not result.failed, result.errors
+
+    # 手改任意技能内的副本，会立刻被当成与真源漂移抓出来。
+    write_file(
+        tmp_path,
+        "skills/ui-design/references/rules.md",
+        "# 被改坏的规则\n",
+    )
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    joined = "\n".join(result.errors)
+    assert "skills/ui-design/references/rules.md" in joined
+    assert "不一致" in joined
+    assert "sync_shared_assets.py" in joined

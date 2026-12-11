@@ -62,6 +62,6 @@
 
 交付时写清：改了哪些文件、运行了哪些命令、结果是什么、还有什么没解决。
 
-## 子代理施工铁律（粘贴 `_shared/worker-rules.md` 内容）
+## 子代理施工铁律（粘贴 `references/worker-rules.md` 内容）
 
-{把 `../_shared/worker-rules.md` 的全文原样粘贴到这里；不要写摘要或“同上”}
+{把 `references/worker-rules.md` 的全文原样粘贴到这里；不要写摘要或“同上”}

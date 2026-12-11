@@ -66,7 +66,7 @@ Windows PowerShell：
 ```powershell
 $skillDir = "$HOME/.claude/skills"  # Codex 改成 "$HOME/.codex/skills"；其他客户端替换成各自技能目录，或直接用方式一自动探测
 New-Item -ItemType Directory -Force $skillDir | Out-Null
-foreach ($name in @('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills','prompt-refiner','_shared')) {
+foreach ($name in @('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills','prompt-refiner')) {
   Remove-Item -Recurse -Force "$skillDir/$name" -ErrorAction SilentlyContinue
   Copy-Item -Recurse -Force "skills/$name" "$skillDir/$name"
 }
@@ -77,17 +77,15 @@ macOS / Linux：
 ```bash
 skill_dir="$HOME/.claude/skills"  # Codex 改成 "$HOME/.codex/skills"；其他客户端替换成各自技能目录，或直接用方式一自动探测
 mkdir -p "$skill_dir"
-for name in ask-blue spec-brief ui-design wave-dispatch verify-adversarial impact-guard evolve-skills prompt-refiner _shared; do
+for name in ask-blue spec-brief ui-design wave-dispatch verify-adversarial impact-guard evolve-skills prompt-refiner; do
   rm -rf "$skill_dir/$name"
   cp -R "skills/$name" "$skill_dir/$name"
 done
 ```
 
-复制前会先删掉同名旧目录，方便以后拉新代码直接重跑升级，不会出现套娃嵌套。
+复制前会先删掉同名旧目录，方便以后拉新代码直接重跑升级，不会出现套娃嵌套。每个技能目录都自带规则和脚本，不再依赖额外的共享辅助目录；用 Magpie、`npx skills`、Claude 插件或单独拷走某个技能都能直接用。
 
-安装完记得做两件事：
-1. 确认 `_shared` 一起复制过去了（里面有子代理规则、5 个校验脚本和 1 个错题本记录脚本）。
-2. 把 [skills/_shared/brain-rules.md](skills/_shared/brain-rules.md) 按你本机的模型名填好，增量追加到主代理的全局规则文件（`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`）里，不覆盖原有习惯；不配这一步，主代理平时容易偷懒不拆批、不亲手复跑验证。
+安装完记得做一件事：把 [shared/brain-rules.md](shared/brain-rules.md)（或已安装的 `ask-blue/references/brain-rules.md`）按你本机的模型名填好，增量追加到主代理的全局规则文件（`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`）里，不覆盖原有习惯；不配这一步，主代理平时容易偷懒不拆批、不亲手复跑验证。
 
 </details>
 
@@ -123,15 +121,16 @@ done
 | [wave-dispatch](skills/wave-dispatch/SKILL.md) | 按依赖分批，派给子代理并行施工 | [WAVES.md](skills/wave-dispatch/templates/WAVES.md)、[TASK-BRIEF.md](skills/wave-dispatch/templates/TASK-BRIEF.md) |
 | [verify-adversarial](skills/verify-adversarial/SKILL.md) | 独立跑构建、权限、并发、界面和真实数据库核查 | [VERIFY.md](skills/verify-adversarial/templates/VERIFY.md) |
 | [impact-guard](skills/impact-guard/SKILL.md) | 老系统高危变更先出一页变更单拍板 | [CHANGE-BRIEF.md](skills/impact-guard/templates/CHANGE-BRIEF.md)、[high-risk-guard.py](skills/impact-guard/hooks/high-risk-guard.py) |
-| [evolve-skills](skills/evolve-skills/SKILL.md) | 按需手动用：攒够 3～5 条踩坑记录后出修改单升级脚本或技能，平时不打扰 | [EVOLVE-PLAN.md](skills/evolve-skills/templates/EVOLVE-PLAN.md)、[log_lesson.py](skills/_shared/scripts/log_lesson.py) |
+| [evolve-skills](skills/evolve-skills/SKILL.md) | 按需手动用：攒够 3～5 条踩坑记录后出修改单升级脚本或技能，平时不打扰 | [EVOLVE-PLAN.md](skills/evolve-skills/templates/EVOLVE-PLAN.md)、[log_lesson.py](skills/evolve-skills/scripts/log_lesson.py) |
 
-共享规则、5 个校验脚本和 1 个错题本记录脚本在 [skills/_shared/](skills/_shared/)，这是整套工作流起约束作用的地方：
+每个技能目录内已自带自己需要的 `references/` 和 `scripts/`（100% 自包含），拿走单个技能就能直接用。仓库顶层 [shared/](shared/) 保留跨技能共用文件的唯一维护源头，改完跑 `python scripts/sync_shared_assets.py` 一键同步，并由 `scripts/check_v2_meta.py` 自动核对一致性和篇幅上限。
 
-- [brain-rules.md](skills/_shared/brain-rules.md)：大脑规则模板，写清谁拍板、谁施工、什么时候必须亲手复验。
-- [worker-rules.md](skills/_shared/worker-rules.md)：子代理的施工铁律，派任务书时要整段贴进去，不能只写一句「请遵守规则」。
-- [rules.md](skills/_shared/rules.md)：所有技能共用的底线，开工前先读一遍。
-- 5 个校验脚本，都在 `skills/_shared/scripts/`：`check_wave_isolation.py` 检查子代理有没有改同一文件，`check_scope_drift.py` 检查说好不做的功能有没有混进计划，`check_terms.py` 检查界面有没有露出内部叫法，`check_v2_meta.py` 检查技能文件有没有缺漏或违禁词、也卡死核心技能和共享规则的篇幅上限防止越改越胖，`check_ui_tokens.py` 检查前端业务页面有没有散落硬编码彩色色值或默认紫蓝渐变。校验不通过就别派工、别交付。
-- `log_lesson.py`：把实战返工或误拦记进本机错题本，供 `/evolve-skills` 复盘使用。
+这些规则和脚本是整套工作流起约束作用的地方：
+
+- [brain-rules.md](shared/brain-rules.md)：大脑规则模板，写清谁拍板、谁施工、什么时候必须亲手复验；已装好的技能里对应 `ask-blue/references/brain-rules.md`。
+- [worker-rules.md](shared/worker-rules.md)：子代理的施工铁律，派任务书时要整段贴进去，不能只写一句「请遵守规则」；已装好的技能里对应 `wave-dispatch/references/worker-rules.md`。
+- [rules.md](shared/rules.md)：所有技能共用的底线，开工前先读一遍。
+- 校验脚本按用途放在各技能的 `scripts/` 里：`wave-dispatch/scripts/check_wave_isolation.py` 检查子代理有没有改同一文件，`wave-dispatch/scripts/check_scope_drift.py` 检查说好不做的功能有没有混进计划，`verify-adversarial/scripts/check_terms.py` 检查界面有没有露出内部叫法，`ui-design/scripts/check_ui_tokens.py` 检查前端业务页面有没有散落硬编码彩色色值或默认紫蓝渐变，`evolve-skills/scripts/log_lesson.py` 把实战返工或误拦记进本机错题本供 `/evolve-skills` 复盘使用。仓库开发用的 `scripts/check_v2_meta.py` 检查技能文件有没有缺漏或违禁词，也卡死核心技能和共享规则的篇幅上限防止越改越胖。校验不通过就别派工、别交付。
 
 另外还有几个能单独用的工具和提示词：[prompt-refiner](skills/prompt-refiner/)（随默认安装一并带上）帮你把零散的需求整理成能直接发给别的 Agent 的指令；[wordmirror](skills/wordmirror/)、[whydump](skills/whydump/) 是单场景工具（不包含在默认插件安装和上面的复制命令里，需要用时按各自目录单独复制安装）；[prompt/](prompt/) 里是即贴即用的单场景提示词和引导装配提示词。
 
@@ -156,7 +155,8 @@ done
 改完这个项目里的技能或脚本后，跑这几条命令自检（与仓库 CI 一致）：
 
 ```bash
-python skills/_shared/scripts/check_v2_meta.py
+python scripts/sync_shared_assets.py --check
+python scripts/check_v2_meta.py
 python -m pytest -q tests
 python -m pytest -q skills/wordmirror/tests
 ```

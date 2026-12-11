@@ -8,7 +8,7 @@ allowed-tools: Read, Glob, Grep, Write, Edit, Bash, Task, Skill
 
 这是强模型大脑把 `SPEC.md`（或用户明确需求）变成可执行开发任务的技能。大脑负责拆波、派发、集成和验证；子代理只负责各自范围内的施工。全部波次完成后，把结果交给 `verify-adversarial` 做独立对抗与真实验收。
 
-开始前先读 `../_shared/rules.md`。派发任务书时要粘贴 `../_shared/worker-rules.md` 的全文。
+开始前先读 `references/rules.md`。派发任务书时要粘贴 `references/worker-rules.md` 的全文。
 
 相对路径以当前 `SKILL.md` 所在目录为基准解析。`${CLAUDE_SKILL_DIR}` 在 Claude Code 中会自动替换成当前技能目录；在其他客户端里如果没自动替换，就把它换成当前 `SKILL.md` 所在的绝对目录路径，不要在业务项目根目录直接裸跑相对路径。
 
@@ -35,16 +35,16 @@ allowed-tools: Read, Glob, Grep, Write, Edit, Bash, Task, Skill
 写完 `WAVES.md` 后先运行检查，不通过就改计划，不要派发：
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_wave_isolation.py" <WAVES.md 路径>
+python "${CLAUDE_SKILL_DIR}/scripts/check_wave_isolation.py" <WAVES.md 路径>
 ```
 
 如果有 `SPEC.md`，还要运行：
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_scope_drift.py" --spec <SPEC.md 路径> --waves <WAVES.md 路径>
+python "${CLAUDE_SKILL_DIR}/scripts/check_scope_drift.py" --spec <SPEC.md 路径> --waves <WAVES.md 路径>
 ```
 
-第二条检查用来防止已放弃或推迟的能力重新出现。校验脚本随 `../_shared/scripts/` 安装；如果找不到脚本，先停下来补齐安装再派发。
+第二条检查用来防止已放弃或推迟的能力重新出现。校验脚本就在当前技能目录的 `scripts/` 下；如果找不到脚本，先停下来补齐安装再派发。
 
 ## 3. 任务书附上子代理施工守则
 
@@ -55,7 +55,7 @@ python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_scope_drift.py" --spec <SPE
 - 严禁触碰的文件、目录和功能。
 - 必须遵守的术语翻译、SF/CC/PF 底线。
 - 完成后必须自己运行的自检命令。
-- 完整粘贴 `../_shared/worker-rules.md`，不能只写“请遵守规则”。
+- 完整粘贴 `references/worker-rules.md`，不能只写“请遵守规则”。
 
 任务书只给当前任务需要的信息，不要拿整份需求让子代理自己发挥。
 

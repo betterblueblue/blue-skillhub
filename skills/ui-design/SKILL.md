@@ -10,7 +10,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit, Bash
 
 没有设计稿时，先做一份能在浏览器里打开、能点击的 HTML 样张，让用户亲眼挑定风格方向，再写规范。不替用户拍板审美。
 
-开始工作前，先读 `../_shared/rules.md`，并按其中要求执行。
+开始工作前，先读 `references/rules.md`，并按其中要求执行。
 
 这一步的输入是一份已确认的 `SPEC.md`（新项目）或老项目的现有页面；输出是一份视觉规范，加一份可选的 HTML 样张。规范写好后要经用户确认，才能交给后面的前端开发用。
 
@@ -65,7 +65,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit, Bash
 
 验收时要能逐条对照：色值是不是规范里的 hex、按钮是不是只有一个主操作、加载时有没有骨架屏、删除有没有二次确认。样张就是用来比对的基准，所以定稿样张必须跟最终规范一致。
 
-验收时可运行 `python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_ui_tokens.py" --root <项目根目录>`，自动抽查业务页面有没有绕过主题变量硬编码色值或出现默认紫蓝渐变（`${CLAUDE_SKILL_DIR}` 未被客户端自动替换时，换成当前 `SKILL.md` 所在的绝对目录路径，不要在业务项目根目录裸跑相对路径）。
+验收时可运行 `python "${CLAUDE_SKILL_DIR}/scripts/check_ui_tokens.py" --root <项目根目录>`，自动抽查业务页面有没有绕过主题变量硬编码色值或出现默认紫蓝渐变（`${CLAUDE_SKILL_DIR}` 未被客户端自动替换时，换成当前技能目录的 `scripts/check_ui_tokens.py` 对应的绝对目录路径，不要在业务项目根目录裸跑相对路径）。
 
 ## 写规范时的要求
 

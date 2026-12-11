@@ -23,7 +23,10 @@ jobs:
         run: python -m pytest -q tests
 
       - name: Check V2 metadata and wording
-        run: python skills/_shared/scripts/check_v2_meta.py
+        run: python scripts/check_v2_meta.py
+
+      - name: Check shared assets are in sync
+        run: python scripts/sync_shared_assets.py --check
 
       - name: Run wordmirror tests
         run: python -m pytest -q skills/wordmirror/tests
@@ -43,8 +46,10 @@ jobs:
           with marketplace_path.open("r", encoding="utf-8") as f:
               json.load(f)
 
-          if not Path("skills/_shared").is_dir():
-              errors.append("找不到 skills/_shared 目录")
+          if not Path("shared").is_dir():
+              errors.append("找不到 shared 目录")
+          if Path("skills/_shared").exists():
+              errors.append("发现旧的 skills/_shared 目录，技能必须自带规则与脚本")
 
           for entry in plugin.get("skills", []):
               skill_file = Path(entry) / "SKILL.md"

@@ -13,10 +13,10 @@
 主会话只给子代理当前任务的契约、文件边界和验收标准；子代理交回结果后，主会话亲手复跑关键命令。
 
 ## 把大脑规则装进 `CLAUDE.md`
-复制 `skills/_shared/brain-rules.md` 到项目的 `CLAUDE.md`，按本机实际模型名填好“大脑模型 / 子代理模型”两项即可。已有规则文件时只追加，不覆盖内容。只用一种模型时按 `WAVES.md` 里的批次顺序逐批执行，每批由主会话跑回归命令，共享文件仍由每批任务完成后的统一合并步骤修改。
+复制 `shared/brain-rules.md`（或已安装的 `skills/ask-blue/references/brain-rules.md`）到项目的 `CLAUDE.md`，按本机实际模型名填好“大脑模型 / 子代理模型”两项即可。已有规则文件时只追加，不覆盖内容。只用一种模型时按 `WAVES.md` 里的批次顺序逐批执行，每批由主会话跑回归命令，共享文件仍由每批任务完成后的统一合并步骤修改。
 
 ## 并行隔离与派工
-同一波里互不重叠的任务，用 `Agent` 的 `isolation: "worktree"` 给每个子代理单独工作目录；两个子代理不能同时改一个文件、占用同一个测试库或端口。每份任务书末尾原样粘贴 `skills/_shared/worker-rules.md`。
+同一波里互不重叠的任务，用 `Agent` 的 `isolation: "worktree"` 给每个子代理单独工作目录；两个子代理不能同时改一个文件、占用同一个测试库或端口。每份任务书末尾原样粘贴 `skills/wave-dispatch/references/worker-rules.md`。
 
 ## 高危 Hook 接入
 在项目 `.claude/settings.json` 里加这一段，作为 `PreToolUse` Hook 拦住数据库结构、权限认证和破坏性命令：

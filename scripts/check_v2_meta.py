@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib.util
 import re
 import sys
 from dataclasses import dataclass, field
@@ -33,9 +34,9 @@ QUOTE_CHARS = "\"'`「」『』“”‘’《》〈〉"
 
 # 防止文档越改越胖：行数上限、字符数上限。
 SHARED_DOC_LIMITS: dict[str, tuple[int, int]] = {
-    "skills/_shared/rules.md": (22, 800),
-    "skills/_shared/worker-rules.md": (15, 600),
-    "skills/_shared/brain-rules.md": (50, 1800),
+    "shared/rules.md": (22, 800),
+    "shared/worker-rules.md": (15, 600),
+    "shared/brain-rules.md": (50, 1800),
 }
 CORE_SKILL_LIMIT_OVERRIDES: dict[str, tuple[int, int]] = {
     "ask-blue": (40, 1600),
@@ -49,7 +50,7 @@ LINK_REF_RE = re.compile(
     r"\]\(\s*([^)\s]+?)(?:\s+[\"'][^)]*[\"'])?\s*\)"
 )
 REF_EXTENSIONS = (".md", ".py", ".html")
-REF_PREFIXES = ("templates/", "../_shared/", "_shared/", "hooks/", "scripts/")
+REF_PREFIXES = ("templates/", "references/", "hooks/", "scripts/", "../", "_shared/")
 PLACEHOLDER_CHARS = "{}<>"
 BLOCK_SCALAR_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*([|>][+-]?)\s*$")
 
@@ -271,6 +272,20 @@ def reference_exists(skill_dir: Path, reference: str) -> bool:
     return target.is_file()
 
 
+def is_outside_skill(reference: str) -> bool:
+    """判断引用是否跳出了技能目录。
+
+    技能必须能单独安装：正文只能引用自己目录里的文件，
+    以 ../ 开头或指向 _shared/ 的引用都算跨目录。
+    """
+
+    return (
+        reference.startswith("../")
+        or reference.startswith("_shared/")
+        or "/_shared/" in reference
+    )
+
+
 def check_skill_file(
     skill_dir: Path,
     file_path: Path,
@@ -292,6 +307,12 @@ def check_skill_file(
         return errors
 
     for reference in extract_references(frontmatter.body):
+        if is_outside_skill(reference):
+            errors.append(
+                f"{relative_file}：核心技能必须自包含，"
+                f"不能跨目录引用技能外部文件：{reference}"
+            )
+            continue
         if not reference_exists(skill_dir, reference):
             errors.append(
                 f"{relative_file}：引用的文件不存在：{reference}"
@@ -390,6 +411,11 @@ def markdown_files_to_check(root: Path) -> list[Path]:
     if readme.is_file():
         files.append(readme)
 
+    # shared/ 下的真源文件也会被复制进各技能，用词必须一起检查。
+    shared_dir = root / "shared"
+    if shared_dir.is_dir():
+        files.extend(sorted(shared_dir.rglob("*.md")))
+
     # 安装说明和示例文档也是用户直接读到的内容，同样检查用词。
     setup_guide = root / "prompt" / "setup-blue-skillhub.md"
     if setup_guide.is_file():
@@ -414,6 +440,34 @@ def markdown_files_to_check(root: Path) -> list[Path]:
         seen.add(key)
         unique.append(file_path)
     return unique
+
+
+def load_sync_module():
+    """加载同目录下的共享文件同步模块。
+
+    直接运行脚本时，脚本所在目录已经在 sys.path 里；
+    被测试用 importlib 按文件路径动态加载时不一定在，所以再按文件路径加载一次。
+    """
+
+    try:
+        import sync_shared_assets as module
+
+        return module
+    except ImportError:
+        pass
+
+    module_path = Path(__file__).resolve().parent / "sync_shared_assets.py"
+    if not module_path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "sync_shared_assets",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def check_v2(root: Path) -> CheckResult:
@@ -465,6 +519,16 @@ def check_v2(root: Path) -> CheckResult:
                 check_size_limits(shared_file, root, max_lines, max_chars)
             )
 
+    # 技能目录里的副本必须和 shared/ 真源完全一致，避免副本各自漂移。
+    sync_module = load_sync_module()
+    if sync_module is None:
+        result.errors.append(
+            "找不到 scripts/sync_shared_assets.py，"
+            "无法核对共享文件副本是否与真源一致。"
+        )
+    else:
+        result.errors.extend(sync_module.check_synced_assets(root))
+
     for file_path in markdown_files_to_check(root):
         result.checked_files += 1
         result.errors.extend(check_banned_words(file_path, root))
@@ -513,9 +577,9 @@ class ChineseArgumentParser(argparse.ArgumentParser):
 
 
 def default_root() -> Path:
-    """脚本位于 skills/_shared/scripts/，向上 3 层就是仓库根目录。"""
+    """脚本位于仓库根目录的 scripts/ 下，向上 1 层就是仓库根目录。"""
 
-    return Path(__file__).resolve().parents[3]
+    return Path(__file__).resolve().parents[1]
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -6,7 +6,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit, Bash, Task, Skill
 
 # 独立对抗与真实验收
 
-开始前先读 `../_shared/rules.md`，并按其中要求执行。
+开始前先读 `references/rules.md`，并按其中要求执行。
 
 ## 角色和边界
 
@@ -118,9 +118,9 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit, Bash, Task, Skill
 
 ```bash
 # 有 SPEC.md 时：
-python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_terms.py" --spec <SPEC.md 路径> --root <项目根目录>
+python "${CLAUDE_SKILL_DIR}/scripts/check_terms.py" --spec <SPEC.md 路径> --root <项目根目录>
 # 无 SPEC.md、直接检查指定黑话时：
-python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_terms.py" --terms "术语1,术语2" --root <项目根目录>
+python "${CLAUDE_SKILL_DIR}/scripts/check_terms.py" --terms "术语1,术语2" --root <项目根目录>
 ```
 
 `${CLAUDE_SKILL_DIR}` 在 Claude Code 中会自动替换成当前技能目录；其他客户端未替换时，把它换成当前 `SKILL.md` 所在的绝对目录路径，不要在业务项目根目录裸跑相对路径。
@@ -128,7 +128,7 @@ python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_terms.py" --terms "术语1,
 项目存在 `UI-DESIGN.md` 时，一并运行前端样式底线检查：
 
 ```bash
-python "${CLAUDE_SKILL_DIR}/../_shared/scripts/check_ui_tokens.py" --root <项目根目录>
+python "${CLAUDE_SKILL_DIR}/scripts/check_ui_tokens.py" --root <项目根目录>
 ```
 
 这个检查用来看业务页面有没有散落硬编码彩色色值或默认紫蓝渐变。把输出摘录写进记录，并检查前端源码里有没有漏用的行业黑话或错用的界面文案。

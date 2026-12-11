@@ -56,7 +56,7 @@ SELECT COUNT(*) FROM coupon_grant WHERE activity_id=1;  -- 1
 | U02 | /orders/confirm | Playwright 选券并提交订单 | 金额减少券面额 | 0 | 券变为 `used`，订单金额一致 | 通过 |
 真库核查：`sqlite3 coupon_test.db "SELECT status, COUNT(*) FROM coupon_grant GROUP BY status;"` → `used|1`，无多余记录。
 ## 6. 术语与范围抽检
-- 命令：`python skills/_shared/scripts/check_terms.py --spec examples/mini-coupon/SPEC.md --root examples/mini-coupon`；退出码 0。
+- 命令：`python skills/verify-adversarial/scripts/check_terms.py --spec examples/mini-coupon/SPEC.md --root examples/mini-coupon`；退出码 0。
 - 原始输出：`检查通过：扫描 2 个界面文件，没有发现原始术语。`（注：本目录只放示范文档、不含真实前端源码；此处摘录模拟包含 `CouponPage.tsx` 和 `OrderConfirmPage.tsx` 时的脚本真实输出格式。）；界面文案问题：未发现。
 - 放弃或推迟的功能：检查任务记录，未发现相关代码或入口。
 ## 7. 缺陷清单
