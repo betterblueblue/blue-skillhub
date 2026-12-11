@@ -542,3 +542,64 @@ def test_markdown_files_to_check_includes_prompt_and_examples(tmp_path):
     names = {path.relative_to(tmp_path).as_posix() for path in files}
     assert "prompt/setup-blue-skillhub.md" in names
     assert "examples/demo/WAVES.md" in names
+
+
+def test_core_skill_over_line_limit_fails(tmp_path):
+    body = "# 演示\n" + "\n".join(f"第 {index} 行说明" for index in range(200)) + "\n"
+    create_skill(tmp_path, body=body)
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    assert "行数" in "\n".join(result.errors)
+
+
+def test_core_skill_over_char_limit_fails(tmp_path):
+    body = "# 演示\n\n" + "说明" * 3000 + "\n"
+    create_skill(tmp_path, body=body)
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    assert "字符" in "\n".join(result.errors)
+
+
+def test_shared_rule_over_limit_fails(tmp_path):
+    create_skill(tmp_path)
+    rules = "# 公共规则\n" + "\n".join(f"- 规则 {index}" for index in range(30)) + "\n"
+    write_file(tmp_path, "skills/_shared/rules.md", rules)
+    result = v2_meta.check_v2(tmp_path)
+    assert result.failed
+    assert "skills/_shared/rules.md" in "\n".join(result.errors)
+
+
+def test_utility_skill_is_exempt_from_size_limit(tmp_path):
+    body = "\n".join(f"第 {index} 行说明" for index in range(250)) + "\n"
+    write_file(
+        tmp_path,
+        "skills/whydump/SKILL.md",
+        "---\n"
+        "name: whydump\n"
+        "description: 独立工具演示\n"
+        "allowed-tools: Read\n"
+        "---\n" + body,
+    )
+    result = v2_meta.check_v2(tmp_path)
+    assert not result.failed, result.errors
+
+
+def test_evolve_skills_and_manifest_registered():
+    import json
+
+    repo_root = Path(__file__).resolve().parents[1]
+    skill_path = repo_root / "skills" / "evolve-skills" / "SKILL.md"
+    template_path = (
+        repo_root / "skills" / "evolve-skills" / "templates" / "EVOLVE-PLAN.md"
+    )
+    lesson_path = repo_root / "skills" / "_shared" / "scripts" / "log_lesson.py"
+
+    for path in (skill_path, template_path, lesson_path):
+        assert path.exists(), f"缺少文件：{path}"
+
+    assert "disable-model-invocation: true" in skill_path.read_text(encoding="utf-8")
+
+    plugin = json.loads(
+        (repo_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    )
+    assert "./skills/evolve-skills" in plugin["skills"]

@@ -1,7 +1,7 @@
 {
   "name": "blue-skillhub",
   "version": "2.0.0",
-  "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更保护、路由与提示词打磨。",
+  "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更保护、路由与提示词打磨、按需自进化复盘。",
   "author": {
     "name": "blue",
     "url": "https://github.com/betterblueblue"
@@ -17,7 +17,8 @@
     "ui-design",
     "adversarial-verification",
     "impact-guard",
-    "prompt-refiner"
+    "prompt-refiner",
+    "self-evolution"
   ],
   "skills": [
     "./skills/ask-blue",
@@ -26,6 +27,7 @@
     "./skills/wave-dispatch",
     "./skills/verify-adversarial",
     "./skills/impact-guard",
+    "./skills/evolve-skills",
     "./skills/prompt-refiner"
   ]
 }

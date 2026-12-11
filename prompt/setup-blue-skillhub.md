@@ -26,7 +26,7 @@
 
 第三步：展示完整变更草稿并等待用户明确确认
 先只读打开仓库里的 skills/_shared/brain-rules.md 和 examples/brain-config-sample.md，再给我看完整草稿，不要只给摘要。草稿必须包含：
-1. 将要复制的技能清单：ask-blue、spec-brief、ui-design、wave-dispatch、verify-adversarial、impact-guard、prompt-refiner、_shared。特别说明 skills/_shared 必须一并复制，里面有 worker-rules.md 和 5 个校验脚本。
+1. 将要复制的技能清单：ask-blue、spec-brief、ui-design、wave-dispatch、verify-adversarial、impact-guard、prompt-refiner、evolve-skills（按需手动复盘升级）、_shared。特别说明 skills/_shared 必须一并复制，里面有 worker-rules.md 和 6 个校验与记录脚本。
 2. 每个技能的目标绝对路径，标明是新建、覆盖技能文件，还是跳过已存在内容。
 3. 要写入或合并的大脑规则完整内容。内容参考仓库模板与公开配置示例，按我选的模式和模型填写；单模型模式要自动跳过委派步骤，改为按批次顺序执行。
 4. 如果已有全局规则文件，逐段列出新增内容和插入位置；原有内容保持不动。如果我确认要给专职子代理客户端做双保险，一并列出要写入的 worker-rules.md 目标路径。
@@ -40,7 +40,7 @@
 2. 新建或增量合并大脑规则。已有文件只在末尾追加新段落，或在明确标出的位置插入；不要重写我的原有内容。如果某个客户端的全局规则配置在软件设置界面里（而不是本地文件），或者无法确认规则文件路径，直接把生成好的完整规则正文放进代码块输出给我，让我复制粘贴进设置框。
 3. 按我确认的选择配置 Hook。没有确认启用就不要配置。确认启用时，先按我选的是项目还是全局确定配置文件路径，再把 high-risk-guard.py 写成安装后的完整绝对路径（不能写相对路径），然后才写入配置。
 4. 在克隆的仓库根目录运行自检脚本确认源文件完整：python "<仓库根目录>/skills/_shared/scripts/check_v2_meta.py"（不要对用户已混装其他第三方技能的全局目录跑全目录扫描，避免误报第三方技能）。
-5. 再运行一条路径检查命令，确认目标目录里的核心技能、_shared/worker-rules.md、_shared/brain-rules.md 和 _shared/scripts/ 全部就位：python -c "from pathlib import Path; d=Path(r'<技能目录>'); print('skills:', [n for n in ('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard') if (d/n/'SKILL.md').is_file()]); p=d/'_shared'; print('rules:', (p/'worker-rules.md').is_file(), (p/'brain-rules.md').is_file()); print('scripts:', sorted(x.name for x in (p/'scripts').glob('*.py')))"
+5. 再运行一条路径检查命令，确认目标目录里的核心技能、_shared/worker-rules.md、_shared/brain-rules.md 和 _shared/scripts/ 全部就位：python -c "from pathlib import Path; d=Path(r'<技能目录>'); print('skills:', [n for n in ('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills') if (d/n/'SKILL.md').is_file()]); p=d/'_shared'; print('rules:', (p/'worker-rules.md').is_file(), (p/'brain-rules.md').is_file()); print('scripts:', sorted(x.name for x in (p/'scripts').glob('*.py')))"
 6. 如果 Python 不可用，改用当前系统的目录列表命令核对这些文件，并把真实输出贴出来。
 7. 任何一步失败，先停下说明失败原因和已经产生的变化，不要自行扩大处理范围。
 
@@ -49,6 +49,6 @@
 1. 实际写入或合并的文件绝对路径，按客户端分组。
 2. 自检的真实输出摘录，原样保留关键行。
 3. 没有执行的操作，例如未启用的 Hook、未改动的项目文件。
-4. 四句立即可试的开场命令，并各配一句用途说明：/ask-blue 用来判断从哪条流程开始，/spec-brief 用来对齐新需求，/ui-design 用来给有界面的项目或页面改版挑视觉样张并定交互规范，/verify-adversarial 用来做交付前验收。
+4. 四句立即可试的开场命令，并各配一句用途说明：/ask-blue 用来判断从哪条流程开始，/spec-brief 用来对齐新需求，/ui-design 用来给有界面的项目或页面改版挑视觉样张并定交互规范，/verify-adversarial 用来做交付前验收。后面攒够 3～5 条踩坑记录时，再按需手敲 `/evolve-skills` 做复盘升级。
 全程说人话，不编造结果。没有跑过的命令不要写“通过”。未经我明确指令，不要执行 git commit 或 git push。
 ```

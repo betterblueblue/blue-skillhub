@@ -30,6 +30,18 @@ UTILITY_SKILLS = frozenset(
 )
 PROHIBITION_RE = re.compile(r"严禁|禁用|不要用|不写|违禁词")
 QUOTE_CHARS = "\"'`「」『』“”‘’《》〈〉"
+
+# 防止文档越改越胖：行数上限、字符数上限。
+SHARED_DOC_LIMITS: dict[str, tuple[int, int]] = {
+    "skills/_shared/rules.md": (22, 800),
+    "skills/_shared/worker-rules.md": (15, 600),
+    "skills/_shared/brain-rules.md": (50, 1800),
+}
+CORE_SKILL_LIMIT_OVERRIDES: dict[str, tuple[int, int]] = {
+    "ask-blue": (40, 1600),
+}
+DEFAULT_CORE_SKILL_LIMIT: tuple[int, int] = (170, 5500)
+SIZE_LIMIT_ADVICE = "请合并精简旧条款，或把可自动判定的规则改写成检查脚本。"
 EXAMPLE_PREFIX_RE = re.compile(r"(?:如|例如|比如|包括|诸如)\s*[:：]\s*$|[:：]\s*$")
 
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
@@ -288,6 +300,38 @@ def check_skill_file(
     return errors
 
 
+def check_size_limits(
+    file_path: Path,
+    root: Path,
+    max_lines: int,
+    max_chars: int,
+) -> list[str]:
+    """检查一个文档的行数和字符数是否超过上限。"""
+
+    relative_file = file_path.relative_to(root).as_posix()
+    try:
+        text = file_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"{relative_file}：读取失败（{exc}）。"]
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    line_count = len(normalized.splitlines())
+    char_count = len(normalized)
+
+    errors: list[str] = []
+    if line_count > max_lines:
+        errors.append(
+            f"{relative_file}：行数 {line_count} 超过上限 {max_lines} 行，"
+            f"内容太长了。{SIZE_LIMIT_ADVICE}"
+        )
+    if char_count > max_chars:
+        errors.append(
+            f"{relative_file}：字符数 {char_count} 超过上限 {max_chars}，"
+            f"内容太长了。{SIZE_LIMIT_ADVICE}"
+        )
+    return errors
+
+
 def occurrence_is_exempt(line: str, word: str, start: int, end: int) -> bool:
     """判断某一处违禁词是否属于明确的反例说明。"""
 
@@ -405,6 +449,21 @@ def check_v2(root: Path) -> CheckResult:
                 check_references=skill_dir.name not in UTILITY_SKILLS,
             )
         )
+        if skill_dir.name not in UTILITY_SKILLS:
+            max_lines, max_chars = CORE_SKILL_LIMIT_OVERRIDES.get(
+                skill_dir.name,
+                DEFAULT_CORE_SKILL_LIMIT,
+            )
+            result.errors.extend(
+                check_size_limits(skill_file, root, max_lines, max_chars)
+            )
+
+    for relative_path, (max_lines, max_chars) in SHARED_DOC_LIMITS.items():
+        shared_file = root / relative_path
+        if shared_file.is_file():
+            result.errors.extend(
+                check_size_limits(shared_file, root, max_lines, max_chars)
+            )
 
     for file_path in markdown_files_to_check(root):
         result.checked_files += 1
