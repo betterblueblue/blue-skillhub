@@ -26,7 +26,7 @@
 
 第三步：展示完整变更草稿并等待用户明确确认
 先只读打开仓库里的 shared/brain-rules.md 和 examples/brain-config-sample.md，再给我看完整草稿，不要只给摘要。草稿必须包含：
-1. 将要复制的技能清单：ask-blue、spec-brief、ui-design、wave-dispatch、verify-adversarial、impact-guard、prompt-refiner、evolve-skills（按需手动复盘升级）。明确写清每个技能目录都自带所需规则与脚本，不需要再额外复制共享目录。
+1. 将要复制的技能清单：ask-blue、spec-brief、ui-design、wave-dispatch、verify-adversarial、impact-guard、prompt-refiner、wish-100x、evolve-skills（按需手动复盘升级）。明确写清每个技能目录都自带所需规则与脚本，不需要再额外复制共享目录。
 2. 每个技能的目标绝对路径，标明是新建、覆盖技能文件，还是跳过已存在内容。
 3. 要写入或合并的大脑规则完整内容。内容参考仓库模板与公开配置示例，按我选的模式和模型填写；单模型模式要自动跳过委派步骤，改为按批次顺序执行。
 4. 如果已有全局规则文件，逐段列出新增内容和插入位置；原有内容保持不动。如果我确认要给专职子代理客户端做双保险，一并列出要写入的 worker-rules.md 目标路径。
@@ -40,7 +40,7 @@
 2. 新建或增量合并大脑规则。已有文件只在末尾追加新段落，或在明确标出的位置插入；不要重写我的原有内容。如果某个客户端的全局规则配置在软件设置界面里（而不是本地文件），或者无法确认规则文件路径，直接把生成好的完整规则正文放进代码块输出给我，让我复制粘贴进设置框。
 3. 按我确认的选择配置 Hook。没有确认启用就不要配置。确认启用时，先按我选的是项目还是全局确定配置文件路径，再把 high-risk-guard.py 写成安装后的完整绝对路径（不能写相对路径），然后才写入配置。
 4. 在克隆的仓库根目录运行自检脚本确认源文件完整：python "<仓库根目录>/scripts/check_v2_meta.py"（不要对用户已混装其他第三方技能的全局目录跑全目录扫描，避免误报第三方技能）。
-5. 再运行一条路径检查命令，确认目标目录里 8 个核心技能的 SKILL.md 以及关键自带文件全部就位：python -c "from pathlib import Path; d=Path(r'<技能目录>'); print('skills:', [n for n in ('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills','prompt-refiner') if (d/n/'SKILL.md').is_file()]); files=('ask-blue/references/brain-rules.md','wave-dispatch/references/worker-rules.md','wave-dispatch/scripts/check_wave_isolation.py','verify-adversarial/scripts/check_terms.py','evolve-skills/scripts/log_lesson.py'); print('assets:', {f: (d/f).is_file() for f in files})"
+5. 再运行一条路径检查命令，确认目标目录里 9 个核心及默认技能的 SKILL.md 以及关键自带文件全部就位：python -c "from pathlib import Path; d=Path(r'<技能目录>'); print('skills:', [n for n in ('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills','prompt-refiner','wish-100x') if (d/n/'SKILL.md').is_file()]); files=('ask-blue/references/brain-rules.md','wave-dispatch/references/worker-rules.md','wave-dispatch/scripts/check_wave_isolation.py','verify-adversarial/scripts/check_terms.py','evolve-skills/scripts/log_lesson.py'); print('assets:', {f: (d/f).is_file() for f in files})"
 6. 如果 Python 不可用，改用当前系统的目录列表命令核对这些文件，并把真实输出贴出来。
 7. 任何一步失败，先停下说明失败原因和已经产生的变化，不要自行扩大处理范围。
 

@@ -4,12 +4,12 @@
     "name": "blue",
     "url": "https://github.com/betterblueblue"
   },
-  "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更保护、路由与提示词打磨、按需自进化复盘。",
+  "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更保护、路由与提示词打磨、100倍许愿挖掘、按需自进化复盘。",
   "plugins": [
     {
       "name": "blue-skillhub",
       "source": "./",
-      "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更保护、路由与提示词打磨、按需自进化复盘。",
+      "description": "Blue SkillHub V2：面向“强模型大脑 + 性价比子代理”的 AI 编码工作流，包含意图架构单、视觉与交互设计、分波派工、独立对抗验收、高危变更保护、路由与提示词打磨、100倍许愿挖掘、按需自进化复盘。",
       "category": "engineering",
       "keywords": [
         "engineering",
@@ -20,6 +20,7 @@
         "adversarial-verification",
         "impact-guard",
         "prompt-refiner",
+        "wish-100x",
         "self-evolution"
       ]
     }

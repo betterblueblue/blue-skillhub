@@ -75,7 +75,7 @@ Windows PowerShell：
 ```powershell
 $skillDir = "$HOME/.claude/skills"  # Codex 改成 "$HOME/.codex/skills"；其他客户端替换成各自技能目录，或直接用方式一自动探测
 New-Item -ItemType Directory -Force $skillDir | Out-Null
-foreach ($name in @('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills','prompt-refiner')) {
+foreach ($name in @('ask-blue','spec-brief','ui-design','wave-dispatch','verify-adversarial','impact-guard','evolve-skills','prompt-refiner','wish-100x')) {
   Remove-Item -Recurse -Force "$skillDir/$name" -ErrorAction SilentlyContinue
   Copy-Item -Recurse -Force "skills/$name" "$skillDir/$name"
 }
@@ -86,7 +86,7 @@ macOS / Linux：
 ```bash
 skill_dir="$HOME/.claude/skills"  # Codex 改成 "$HOME/.codex/skills"；其他客户端替换成各自技能目录，或直接用方式一自动探测
 mkdir -p "$skill_dir"
-for name in ask-blue spec-brief ui-design wave-dispatch verify-adversarial impact-guard evolve-skills prompt-refiner; do
+for name in ask-blue spec-brief ui-design wave-dispatch verify-adversarial impact-guard evolve-skills prompt-refiner wish-100x; do
   rm -rf "$skill_dir/$name"
   cp -R "skills/$name" "$skill_dir/$name"
 done
@@ -141,7 +141,7 @@ done
 - [rules.md](shared/rules.md)：所有技能共用的底线，开工前先读一遍。
 - 校验脚本按用途放在各技能的 `scripts/` 里：`wave-dispatch/scripts/check_wave_isolation.py` 检查子代理有没有改同一文件，`wave-dispatch/scripts/check_scope_drift.py` 检查说好不做的功能有没有混进计划，`verify-adversarial/scripts/check_terms.py` 检查界面有没有露出内部叫法，`ui-design/scripts/check_ui_tokens.py` 检查前端业务页面有没有散落硬编码彩色色值或默认紫蓝渐变，`evolve-skills/scripts/log_lesson.py` 把实战返工或误拦记进本机错题本供 `/evolve-skills` 复盘使用。仓库开发用的 `scripts/check_v2_meta.py` 检查技能文件有没有缺漏或违禁词，也卡死核心技能和共享规则的篇幅上限防止越改越胖。校验不通过就别派工、别交付。
 
-另外还有几个能单独用的工具和提示词：[prompt-refiner](skills/prompt-refiner/)（随默认安装一并带上）帮你把零散的需求整理成能直接发给别的 Agent 的指令；[wordmirror](skills/wordmirror/)、[whydump](skills/whydump/) 是单场景工具（不包含在默认插件安装和上面的复制命令里，需要用时按各自目录单独复制安装）；[prompt/](prompt/) 里是即贴即用的单场景提示词和引导装配提示词。
+另外还有几个能单独用的工具和提示词：[prompt-refiner](skills/prompt-refiner/)（随默认安装一并带上）帮你把零散的需求整理成能直接发给别的 Agent 的指令；[wish-100x](skills/wish-100x/)（同样随默认安装带上）专门帮说不清“到底优化哪一点 100 倍”的用户从代码或痛点里挖出高杠杆切入点并生成带实测对账标准的改造指令；[wordmirror](skills/wordmirror/)、[whydump](skills/whydump/) 是单场景工具（不包含在默认插件安装和上面的复制命令里，需要用时按各自目录单独复制安装）；[prompt/](prompt/) 里是即贴即用的单场景提示词和引导装配提示词。
 
 ## 装上以后，AI 会替你守住这 5 条底线
 

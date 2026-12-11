@@ -644,6 +644,29 @@ def test_evolve_skills_and_manifest_registered():
     assert not (repo_root / "skills" / "_shared").exists()
 
 
+def test_wish_100x_skill_and_manifest_registered():
+    import json
+
+    repo_root = Path(__file__).resolve().parents[1]
+    skill_path = repo_root / "skills" / "wish-100x" / "SKILL.md"
+    vocab_path = (
+        repo_root / "skills" / "wish-100x" / "references" / "lens-and-vocab.md"
+    )
+    readme_path = repo_root / "skills" / "wish-100x" / "README.md"
+
+    for path in (skill_path, vocab_path, readme_path):
+        assert path.exists(), f"缺少文件：{path}"
+
+    plugin = json.loads(
+        (repo_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+    )
+    assert "./skills/wish-100x" in plugin["skills"]
+    assert "wish-100x" in (repo_root / "README.md").read_text(encoding="utf-8")
+    assert "wish-100x" in (repo_root / "prompt" / "setup-blue-skillhub.md").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_synced_assets_drift_fails_and_sync_fixes(tmp_path):
     for name in (
         "ask-blue",
