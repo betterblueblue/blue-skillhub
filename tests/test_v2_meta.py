@@ -662,9 +662,9 @@ def test_wish_100x_skill_and_manifest_registered():
     )
     assert "./skills/wish-100x" in plugin["skills"]
     assert "wish-100x" in (repo_root / "README.md").read_text(encoding="utf-8")
-    assert "wish-100x" in (repo_root / "prompt" / "setup-blue-skillhub.md").read_text(
-        encoding="utf-8"
-    )
+    assert ".claude-plugin/plugin.json" in (
+        repo_root / "prompt" / "setup-blue-skillhub.md"
+    ).read_text(encoding="utf-8")
 
 
 def test_synced_assets_drift_fails_and_sync_fixes(tmp_path):
