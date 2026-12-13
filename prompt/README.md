@@ -17,7 +17,7 @@
 | 原会话已经丢失，也没有可靠的交接记录 | [无交接恢复现场](workspace-recovery.md) | 用户确认恢复结果后再继续修改 |
 | 准备提交，但正式修改、调试残留和原有改动混在一起 | [提交前整理改动](pre-commit-cleanup.md) | 用户确认分类结果后，再决定清理、暂存和提交 |
 | 家里网速慢、常掉线，或一有人上传视频通话就卡 | [Wi-Fi 与家庭网络诊断](home-network-diagnostics.md) | 按实测瓶颈一次改一项，用同样的基准复测 |
-| Codex 里的 GPT 说话官话重、爱列清单、不像人聊天 | [Codex 中文表达规范（AGENTS.md）](codex-agents-md/AGENTS.md) | 复制到 `~/.codex/AGENTS.md` 并新开会话生效；五轮实测过程见 [调优记录](../docs/codex-agents-md-optimization-story.md) |
+| Codex / Pi 里的 GPT 说话官话重、爱列清单、不像人聊天，或想把它调成主控大脑 | [Pi / Codex 中文大脑规范（AGENTS.md）](codex-agents-md/AGENTS.md) | 复制到 `~/.pi/agent/AGENTS.md` 或 `~/.codex/AGENTS.md` 并新开会话生效；实测记录见 [GPT-6.2 五轮调优记录](../docs/codex-agents-md-optimization-story.md) 与 [GPT-6.3 替补大脑实测报告](../docs/gpt63-brain-tuning-report.md) |
 
 ## 容易选错时看这里
 
