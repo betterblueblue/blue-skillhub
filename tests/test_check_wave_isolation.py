@@ -120,6 +120,20 @@ def test_dot_segment_path_conflicts_after_normalization(tmp_path):
     assert "路径完全相同" in "\n".join(report.conflicts)
 
 
+def test_hidden_paths_conflict_with_dot_prefix(tmp_path):
+    for name in (".env", ".github/workflows/ci.yml"):
+        for prefix in ("./", "././"):
+            path = write_waves(tmp_path, f"""## Wave 1
+### T1: 原路径
+- 独占写入：`{name}`
+### T2: 相对路径
+- 独占写入：`{prefix}{name}`
+""")
+            report = wave_isolation.analyze_file(path)
+            assert f"`{name}` 与 `{name}`" in "\n".join(report.conflicts)
+            assert wave_isolation.clean_path_item(name) != name[1:]
+
+
 def test_case_insensitive_paths_conflict(tmp_path):
     path = write_waves(
         tmp_path,
@@ -175,6 +189,22 @@ def test_wildcard_overlap_fails(tmp_path):
     report = wave_isolation.analyze_file(path)
     assert report.failed
     assert "通配符" in "\n".join(report.conflicts)
+
+
+def test_wave_zero_shared_schema_requires_serial_integration(tmp_path):
+    path = write_waves(tmp_path, """## 共享文件清单
+- `db/schema.sql`
+
+## Wave 0
+### T1: 建表
+- 独占写入：`db/schema.sql`
+### T2: 基础骨架
+- 独占写入：`src/base/`
+""")
+    report = wave_isolation.analyze_file(path)
+    assert len(report.conflicts) == 1
+    assert "db/schema.sql" in report.conflicts[0]
+    assert "第 0 波结束后的串行集成任务" in report.conflicts[0]
 
 
 def test_shared_file_list_is_enforced(tmp_path):

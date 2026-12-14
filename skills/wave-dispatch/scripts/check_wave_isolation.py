@@ -97,7 +97,7 @@ def clean_path_item(raw: str) -> str:
     """清理表格或列表里的一项路径。"""
 
     item = raw.strip().strip("`").strip()
-    item = item.strip("，,、;；。.").strip()
+    item = item.strip("，,、;；。").rstrip(".").strip()
     return normalize_path(item)
 
 
@@ -652,7 +652,7 @@ def analyze_text(text: str) -> Report:
                     report.conflicts.append(
                         f"第 {number} 波：任务「{task.title}」的独占写入路径"
                         f"`{task_path}` 与共享文件清单里的 `{shared_path}` 冲突"
-                        f"（{reason}）。共享文件只能由波间集成步骤统一修改。"
+                        f"（{reason}）。共享文件交给第 {number} 波结束后的串行集成任务统一修改。"
                     )
 
     return report

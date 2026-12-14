@@ -9,7 +9,7 @@
 
 第一步：环境只读探测（先不写任何文件）
 1. 检查当前工作区是不是 blue-skillhub 仓库，或本机其他地方是否已经克隆。判断依据包括 README.md、shared/worker-rules.md 和 Git 远端信息。如果没找到，问我准备放在哪个路径，或告诉我克隆地址 https://github.com/betterblueblue/blue-skillhub ，让我先决定。
-2. 探测我已安装的 AI 编码客户端和对应技能目录，至少检查 ~/.claude/skills、~/.codex/skills、~/.gemini/ 以及你实际发现的同类目录。Windows 下用用户主目录的等价路径。
+2. 探测我已安装的 AI 编码客户端和对应技能目录，至少检查 ~/.claude/skills、~/.codex/skills、~/.agents/skills、~/.gemini/ 以及你实际发现的同类目录。Windows 下用用户主目录的等价路径。
 3. 探测已有全局规则文件，至少检查 CLAUDE.md、AGENTS.md、GEMINI.md，记录它们的绝对路径、是否为空、是否已经有 Blue SkillHub 内容。
 4. 探测当前环境是否支持子代理委派，列出你此刻能确认的可用模型。不要猜私有线路或隐藏渠道，只说当前环境能实际看到的模型名和调用方式；如果当前客户端看不到模型列表，直接如实写“当前环境无法自动读取模型列表”，留在第二步请我直接报模型名或选单模型模式。
 5. 探测是否有网页自动化工具、桌面 GUI 自动化工具，以及 Python 是否可用。只记录事实，不安装任何东西。
