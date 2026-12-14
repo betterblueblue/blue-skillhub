@@ -3,7 +3,7 @@
 这份文档只讲 Claude Code 上怎么把这套技能用起来。技能正文不绑定客户端，按下面的对应关系配置即可。
 
 ## 角色与模型分层
-主会话是大脑，建议用旗舰模型（例如 Claude Opus）。它负责 `/spec-brief`、拆波、评审和最终验收，不自己逐文件写普通业务代码。
+主会话是大脑，建议用旗舰模型（例如 Claude Opus）。它负责用 `/spec-brief` 对齐需求、分批拆任务、评审和最终验收，不自己逐文件写普通业务代码。
 
 编码、测试和文档通过 Claude Code 原生 `Agent` 工具派子代理：
 
@@ -16,7 +16,7 @@
 复制 `shared/brain-rules.md`（或已安装的 `skills/ask-blue/references/brain-rules.md`）到项目的 `CLAUDE.md`，按本机实际模型名填好“大脑模型 / 子代理模型”两项即可。已有规则文件时只追加，不覆盖内容。只用一种模型时按 `WAVES.md` 里的批次顺序逐批执行，每批由主会话跑回归命令，共享文件仍由每批任务完成后的统一合并步骤修改。
 
 ## 并行隔离与派工
-同一波里互不重叠的任务，用 `Agent` 的 `isolation: "worktree"` 给每个子代理单独工作目录；两个子代理不能同时改一个文件、占用同一个测试库或端口。每份任务书末尾原样粘贴 `skills/wave-dispatch/references/worker-rules.md`。
+同一批里互不重叠的任务，用 `Agent` 的 `isolation: "worktree"` 给每个子代理单独工作目录；两个子代理不能同时改一个文件、占用同一个测试库或端口。每份任务书末尾原样粘贴 `skills/wave-dispatch/references/worker-rules.md`。
 
 ## 高危 Hook 接入
 在项目 `.claude/settings.json` 里加这一段，作为 `PreToolUse` Hook 拦住数据库结构、权限认证和破坏性命令：

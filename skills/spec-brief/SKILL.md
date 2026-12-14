@@ -1,6 +1,6 @@
 ---
 name: spec-brief
-description: "在新项目或从零开发一个功能前，与用户对齐目标、范围、术语、验收路径和底线，写成分波开发使用的 SPEC.md。用户说开始新项目、先对齐需求、先写规格、从零做功能时使用。"
+description: "在新项目或从零开发一个功能前，与用户对齐目标、范围、术语、验收路径和底线，写成分批开发使用的 SPEC.md。用户说开始新项目、先对齐需求、先写规格、从零做功能时使用。"
 allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit
 ---
 
@@ -8,7 +8,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit
 
 这是强模型大脑与用户开工前的唯一对齐入口。它把旧流程里的意图确认、设计确认和视觉基线检查合成一份 `SPEC.md`。默认保存到目标项目的 `.v2/SPEC.md`；用户指定其他路径时按用户要求保存。
 
-中小项目只需要 `SPEC.md`。复杂大项目在 `SPEC.md` 确认之后、进入分波派工之前，按需再补一份技术设计文档 `.v2/DESIGN.md`；用户指定其他路径时按用户要求保存。
+中小项目只需要 `SPEC.md`。复杂大项目在 `SPEC.md` 确认之后、进入分批派工之前，按需再补一份技术设计文档 `.v2/DESIGN.md`；用户指定其他路径时按用户要求保存。
 
 开始工作前，先读 `references/rules.md`，并按其中要求执行。
 
@@ -52,7 +52,7 @@ allowed-tools: Read, Glob, Grep, AskUserQuestion, Write, Edit
 
 用户确认后，按 `templates/SPEC.md` 的结构写进目标文件。写入时保持用户原话中的关键限制，不把“待定”偷换成自己的猜测。
 
-写完后告诉用户文件位置，并说明这份文件会作为分波派工和防范围跑偏检查的依据。
+写完后告诉用户文件位置，并说明这份文件会作为分批派工和防范围跑偏检查的依据。
 
 ## 大项目按需补充技术设计（DESIGN.md）
 
