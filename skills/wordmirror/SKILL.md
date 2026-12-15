@@ -1,6 +1,6 @@
 ---
 name: wordmirror
-description: 用户明确要初始化或更新个人回望报告与沉浸页、翻查自己以前说过的原话或观点变化、显式记录或更新承诺/确认过的事实、或生成可对外分享的公开随身说明书时使用。普通开发任务、闲聊和进度说明不触发。
+description: 用户明确要初始化或更新个人回望报告与沉浸页、翻查原话或观点变化、管理跨目录成长主题或纠正归类、深度复盘一个主题或审视一项选择的代价、点名要「镜中来信」跨周期回头验账、显式记录或更新承诺/确认过的事实、或生成可对外分享的公开随身说明书时使用。普通开发任务、闲聊和进度说明不触发。
 allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 
@@ -8,9 +8,9 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 
 > 本文里“你”指 Agent，“用户”指说话的人。所有面向用户生成的页面与报告正文，统一用第二人称「你」称呼用户。
 
-把用户散落在多个 AI 工具里的历史原话收回本机，专注做好三件事：**做出有深度的个人回望报告与沉浸故事页**、**随口翻出带日期的原话出处**、**按需导出脱敏的公开随身说明书**。
+把用户散落在多个 AI 工具里的历史原话收回本机，按需做单主题深度复盘、**做出有深度的个人回望报告与沉浸故事页**、**随口翻出带日期的原话出处**、**按需导出脱敏的公开随身说明书**。
 
-**核心分工：判断与写作归你，脚本只做矿脉管道与排版。** 脚本负责提取存档、去重、会话聚合、计算个人表达指纹与高信噪比矿脉总览、渲染 HTML 与严格校验引文。报告与沉浸页剧本里的每一个判断都必须经过**三阶段蒸馏（「Stage 1 证据底稿核真 → Stage 2 分批精写 → Stage 3 五刀毒舌审稿」）**，绝不允许一遍草率填表，也绝不拿正则候选凑数。
+**核心分工：判断与写作归你，脚本只做矿脉管道与排版。** 脚本负责提取存档、去重、会话聚合、计算个人表达指纹与高信噪比矿脉总览、渲染 HTML 与严格校验引文。执行这类大批量语料采集排查、多工具存档核对、翻查大量历史对话与纯文本复盘初稿时，优先交由速度快、长上下文性价比高的模型（如 DeepSeek 类模型）执行，不必为此消耗高成本旗舰模型。报告与沉浸页剧本里的每一个判断都必须经过**三阶段蒸馏（「Stage 1 证据底稿核真 → Stage 2 分批精写 → Stage 3 五刀毒舌审稿」）**，绝不允许一遍草率填表，也绝不拿正则候选凑数。
 
 > **脚本路径**：本技能目录是 `${CLAUDE_SKILL_DIR}`。下文命令里的 `scripts/…` 和引用的 `references/…` 都相对这个目录，不是当前项目目录；`data/…` 在数据目录里（定位见 `references/data-locations.md`）。若客户端未替换变量，用本 `SKILL.md` 所在目录的绝对路径。
 
@@ -29,6 +29,9 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 | 单独重写某一节或沉浸页剧本 | 先核对 `evidence_brief.md`，按提示词总表对应节执行，改完重跑 `render.py all` + `self_check.py --strict` | `references/distill-prompts.md` |
 | "看看报告页面" | 跑 `python scripts/render.py all`，告诉用户 `index.html` 与 `ai-eyes.html` 路径、双击可看；缺源文件的节显示诚实空态 | `references/distill-report-protocol.md` |
 | "我之前说过什么 / 上次怎么想 / 哪些没下文 / 前后说法变了吗" | 先在 `data/corpus_dedup.jsonl` 和 `data/sessions.jsonl` 里多同义词字面检索；搜不到再用 `vecsearch.py status/query` 按意思搜（没建索引先问）。结论先行，原话必带日期与工具；前后对比只并排摆，不判对错 | `references/query-protocol.md` |
+| “深度复盘我的学习计划 / 帮我照一照这项取舍” | 只在明确点名时，核对两段时间的过程和反例，单独用纯文本谈选择的代价 | `references/review-session-protocol.md` |
+| “把这几件事归到 X 主题 / 这条别归进 Y / 暂不归类” | 用 `wm.py theme` 管理成长主题、跨目录归类或纠错 | `references/writeback-protocol.md` |
+| “言镜，帮我照照最近的状态和选择代价 / 写封镜中来信 / 回头验一下上次定下的账” | 只在明确点名时单独用「镜中来信」跨周期回头验账，纯文本回复，不写入常规报告与网页 | `references/mirror-letter-protocol.md` |
 | "帮我记住我要做 X / 标成完成 / 不做了 / 更正数字" | 承诺走 `wm.py promise add/done/drop/revise`，确认事实走 `wm.py wb add`。不手写 jsonl，拿不准先问 | `references/writeback-protocol.md` |
 | "把我的情况告诉别的 AI / 出一页能贴走的" | 只读 `data/layers/public.md`，绝不碰私档；通读去隐私并列出清单给用户确认后再发 | `references/privacy-rules.md` |
 
@@ -42,9 +45,9 @@ allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 
 ## 硬规则
 
-1. **原话零编造**：引用原话必须从实际搜出的语料复制，附精确 `YYYY-MM-DD` 日期；涉及具体项目/人名/公司时先用 `python scripts/wm.py ctx <sid> <日期>` 核对上下文。写完必须过 `python scripts/self_check.py --strict`。
-2. **数据不出本机**：用户原话与私档不进任何外部请求，除非用户当次明确确认对外内容（`references/privacy-rules.md`）。
-3. **账本走命令**：承诺与事实写回只走 `wm.py promise / wb`，不手写 jsonl。
-4. **不贴标签、不诊断、不评判**：不贴性格标签，不推断动机，不诊断情绪；发现反差与模式时摆事实 + 日期原话，问句收尾把结论权交还用户。
+1. **原话零编造**：引用原话必须从实际搜出的语料复制，附精确 `YYYY-MM-DD` 日期；涉及具体项目/人名/公司时先用 `python scripts/wm.py ctx <sid> <日期>` 核对上下文。写完报告必须过 `python scripts/self_check.py --strict`。
+2. **本机保存，言镜不做云端托管**：云端 Agent 推理会接收授权范围内提供的语料，脚本不另传，HTML 零外联。只有本机离线模型全程离线才能保证数据不出本机。对外内容先脱敏、列清单，等用户确认（`references/privacy-rules.md`）。
+3. **账本走命令**：承诺、事实与决定、主题归类、反差账状态分别走 `wm.py promise / wb / theme / insight`，不手写 JSONL。
+4. **冷事实与独立导师分开**：报告和查旧账只摆事实，不评判，分清「对话有记录 / 用户补充确认 / 目前不知道」。仅点名复盘或审视取舍时，核实过程、独立审查反例后才评选择代价。始终不评人、不猜动机、不诊断情绪。
 5. **说人话、禁凑数**：全页统一用第二人称「你」；禁用内部术语和翻译腔；一句总结如果换个程序员名字也成立，就是废话，审稿阶段必须删掉或重写。
 6. **三阶段不跳步**：生成或更新报告时，必须走完 Stage 1（建 `evidence_brief.md` 并过 `check_quotes.py --strict`）→ Stage 2（分批精写报告与沉浸页剧本）→ Stage 3（五刀毒舌审稿、渲染并过 `self_check.py --strict`），再把自检实情告诉用户。

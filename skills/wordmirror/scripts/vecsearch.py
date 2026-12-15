@@ -3,7 +3,7 @@
 
 用法（AI 查旧话、字面搜不到时调这里；建了索引就按意思搜，没建就按字面搜）：
     python vecsearch.py build            建索引（把你说的话和确认过的事实都存进去）
-    python vecsearch.py build --update   补索引：只加新说的话
+    python vecsearch.py build --update   补索引并清除失效内容
     python vecsearch.py query "问题"      按意思搜，输出最相关的几条（带日期）
     python vecsearch.py status           看索引状态（多少条、用什么模型、多久没更新）
 
@@ -15,12 +15,13 @@
   要迁移：删掉 data/chroma_index/，用新版本重跑 build（你说的话都在 jsonl 里，索引随时能重建）
 - 索引存在数据目录 data/chroma_index/，跟着数据走，不会发出去
 - 没装依赖或没建索引 → 自动退回按字面搜，功能照旧（ask 里处理）
-- 和 corpus_dedup.jsonl 保持一致：build --update 只补新的，删掉的话不会自动清（重建即可）
+- 两种建索引方式都会清除已删除的语料和被替换的事实。
 """
 import os, sys, json, glob, re
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wm
+import _common as common
 
 MODEL_NAME = 'paraphrase-multilingual-MiniLM-L12-v2'
 INDEX_DIR = os.path.join(wm.DATA, 'chroma_index')
@@ -62,35 +63,25 @@ def _load_model():
 
 def _iter_rows():
     """语料行：corpus_dedup 为主，user_writebacks 也入库（写回是确认过的事实，检索该能查到）。"""
-    for f in ('corpus_dedup.jsonl', 'user_writebacks.jsonl'):
-        p = os.path.join(wm.DATA, f)
-        if not os.path.exists(p):
-            continue
-        for line in open(p, encoding='utf-8'):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                o = json.loads(line)
-            except Exception:
-                continue
-            msg = (o.get('msg') or '').strip()
-            if not msg:
-                continue
-            o['_src'] = f
-            yield o
+    corpus, _ = common.read_jsonl(os.path.join(wm.DATA, 'corpus_dedup.jsonl'))
+    active, _, _ = common.read_active_writebacks(wm.DATA)
+    for name, records in [('corpus_dedup.jsonl', corpus), ('user_writebacks.jsonl', active)]:
+        for row in records:
+            if isinstance(row, dict) and (row.get('msg') or '').strip():
+                yield dict(row, _src=name)
 
 
 def _row_id(o):
-    """行指纹 = 来源 + 日期 + 原文哈希。语料重跑 ingest 去重后 id 稳定，增量同步靠它。"""
+    """原文或来源变化时重新入库，避免同日同文但不同会话的记录互相覆盖。"""
     import hashlib
-    key = '%s|%s|%s' % (o['_src'], o.get('date', ''), o.get('msg', ''))
+    key = json.dumps([_norm(o), o.get('id'), o.get('msg')], sort_keys=True, ensure_ascii=False)
     return hashlib.sha1(key.encode('utf-8')).hexdigest()[:16]
 
 
 def _norm(o):
-    return {'date': o.get('date', o.get('source', '?')), 'agent': o.get('agent', o.get('source', '?')),
-            'proj': o.get('proj', o.get('topic', '')), 'src': o['_src']}
+    return {'date': o.get('date') or '', 'agent': o.get('agent') or o.get('source') or '',
+            'sid': o.get('sid') or '', 'msg_id': o.get('msg_id') or '',
+            'proj': o.get('proj') or o.get('topic') or '', 'src': o['_src']}
 
 
 def build(update=False):
@@ -102,18 +93,18 @@ def build(update=False):
         sys.exit(1)
     model = _load_model()
     col = _open_collection()
-    have = set()
-    if update and col.count() > 0:
-        have = set(_existing_ids(col))
-    rows, ids, docs, metas = [], [], [], []
+    existing = set(_existing_ids(col)) if col.count() else set()
+    current = set()
+    ids, docs, metas = [], [], []
     n_new = n_dup = 0
     for o in _iter_rows():
         rid = _row_id(o)
-        if rid in have:
+        duplicate = rid in current or (update and rid in existing)
+        current.add(rid)
+        if duplicate:
             n_dup += 1
             continue
-        have.add(rid)
-        rows.append(o); ids.append(rid)
+        ids.append(rid)
         docs.append(o['msg'][:2000])  # 模型输入截断，超长消息只索引前 2000 字
         metas.append(_norm(o))
         n_new += 1
@@ -125,7 +116,9 @@ def build(update=False):
     if ids:
         emb = model.encode(docs, normalize_embeddings=True)
         col.upsert(ids=ids, embeddings=emb.tolist(), documents=docs, metadatas=metas)
-    # 标记写回类型，检索结果里区分"聊天原话"和"确认过的事实"
+    stale = list(existing - current)
+    for start in range(0, len(stale), BATCH):
+        col.delete(ids=stale[start:start + BATCH])
     meta = {'model': MODEL_NAME, 'rows': col.count(), 'built': wm.datetime.date.today().isoformat()}
     with open(META_FILE, 'w', encoding='utf-8') as f:
         json.dump(meta, f, ensure_ascii=False)
@@ -153,15 +146,23 @@ def query(q, top=15):
             return None
         model = _load_model()
         emb = model.encode([q], normalize_embeddings=True)[0].tolist()
-        res = col.query(query_embeddings=[emb], n_results=min(top, col.count()))
+        res = col.query(query_embeddings=[emb], n_results=min(top * 3, col.count()))
+        active, _, bad = common.read_active_writebacks(wm.DATA)
+        if bad:
+            print(f'警告：user_writebacks.jsonl 有 {bad} 条损坏记录，无法排除旧事实，已跳过全部写回结果。', file=sys.stderr)
+            active = []
+        valid_ids = {_row_id(dict(row, _src='user_writebacks.jsonl')) for row in active}
         out = []
         for i, rid in enumerate(res['ids'][0]):
             meta = res['metadatas'][0][i]
+            if meta.get('src') == 'user_writebacks.jsonl' and rid not in valid_ids:
+                continue
             out.append({'id': rid, 'score': 1 - res['distances'][0][i],
                         'date': meta.get('date', '?'), 'agent': meta.get('agent', '?'),
                         'proj': meta.get('proj', ''), 'src': meta.get('src', ''),
+                        'sid': meta.get('sid', ''), 'msg_id': meta.get('msg_id', ''),
                         'msg': (res['documents'][0][i] or '').replace(chr(10), ' ')[:150]})
-        return out
+        return out[:top]
     except Exception:
         return None
 
@@ -190,11 +191,7 @@ def status():
     print('按意思搜的索引：%d 条 | 模型 %s | 建于 %s' % (col.count(), meta.get('model', '?'), meta.get('built', '?')))
     try:
         # 索引口径 = corpus_dedup + user_writebacks（见 _iter_rows），两边都数才不误报
-        n = 0
-        for f in ('corpus_dedup.jsonl', 'user_writebacks.jsonl'):
-            p = os.path.join(wm.DATA, f)
-            if os.path.exists(p):
-                n += sum(1 for _ in open(p, encoding='utf-8'))
+        n = len({_row_id(row) for row in _iter_rows()})
         if n - col.count() > 50:
             print('（数据里共 %d 条，索引里是 %d 条，有 %d 条还没入库——跑 python wm.py vec build --update 补齐）' % (n, col.count(), n - col.count()))
     except FileNotFoundError:

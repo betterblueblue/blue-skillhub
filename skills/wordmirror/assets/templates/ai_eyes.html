@@ -258,6 +258,7 @@ footer{position:relative;z-index:1;text-align:center;padding:40px 20px 70px;font
   <div class="kicker">AI 怎么议论你</div>
   <h2 class="title">AI 们背着你拉了个群</h2>
   <p class="lede">群里每一句都是照你的真实数据写的。看完可以存成图片发出去，图里只有口头禅和数字，没有你的隐私。</p>
+  <p class="lede" id="wx-source" style="display:none"></p>
   <div class="stage">
     <div class="rig" id="rig"><div class="phone" id="phone"><div class="screen wx" id="screen">
       <div class="island"></div><div class="sheen" id="sheen"></div>
@@ -564,6 +565,8 @@ const storyScrub = fn => story && story.scrubs.push(fn);
 (function group(){
   const s = $('#screen'), body = $('#wx-body'), now = new Date();
   $('#st-time').textContent = now.getHours() + ':' + String(now.getMinutes()).padStart(2, '0');
+  if (D.auto_sampled && D.sampling_note){ const srcNote = $('#wx-source');
+    if (srcNote){ srcNote.textContent = `群聊为${D.sampling_note}，数字与口头禅来自自动统计。`; srcNote.style.display = ''; } }
   // 群聊用不滤口水的口头禅：AI 听得最多的就是「继续」这类话
   const hues = [18, 215, 160, 265, 40, 330], A = D.agents.map((a, i) => ({...a, h: hues[i % hues.length], phrases: a.phrases_raw || a.phrases}));
   const LOGO_IMGS = {}; A.forEach(a => { if (a.logo) { const im = new Image(); im.src = a.logo; LOGO_IMGS[a.agent] = im; } });
@@ -674,7 +677,7 @@ const storyScrub = fn => story && story.scrubs.push(fn);
     new IntersectionObserver(es => es.forEach(x => { if (x.isIntersecting && !played){ played = true; play(); } }), {threshold: .4}).observe(s);
   }
 
-  // 存成图片：用 canvas 直接画，不联网、不引库；只画没划掉的句子
+  // 存成图片：用 canvas 直接画，不联网、不引库；只画已经滚出来且没被划掉的句子，隐藏的 pending 不导出
   $('#wx-save').onclick = () => {
     const S = 2, Wd = 750, pad = 24, av = 72, bw = 470, f = 30, lhh = 44, font = '"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif';
     const c = document.createElement('canvas'), g = c.getContext('2d');
@@ -683,7 +686,7 @@ const storyScrub = fn => story && story.scrubs.push(fn);
       for (const tk of t.match(/[A-Za-z0-9.,%+×]+|./gu) || []){
         if (cur && g.measureText(cur + tk).width > max && !/^[，。、！？：；）」%…]/.test(tk)){ out.push(cur); cur = tk.trimStart(); } else cur += tk; }
       out.push(cur); return out; };
-    const keep = L.filter((m, i) => !items[i].classList.contains('off'));
+    const keep = L.filter((m, i) => !items[i].classList.contains('off') && !items[i].classList.contains('pending'));
     const blocks = keep.map(m => m.k === 'sys' ? (() => { const ls = wrap(m.text, Wd - 120, 22); return {m, ls, h: ls.length * 32 + 24}; })()
       : (() => { const ls = wrap(m.text, bw - 40, f); return {m, ls, h: Math.max(av, ls.length * lhh + 28) + (m.k === 'me' ? 0 : 34) + 24}; })());
     const H = 128 + blocks.reduce((n, b) => n + b.h, 0) + 110;

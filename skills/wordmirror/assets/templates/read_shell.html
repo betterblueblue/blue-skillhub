@@ -541,8 +541,9 @@ __RAIL__
   var stage = el.querySelector('.story-stage'), open = el.querySelector('.story-open'), play = el.querySelector('.story-play');
   var strip = byId('sp-strip'), cvs = strip.querySelector('canvas'), g = cvs.getContext('2d'), head = byId('sp-head');
   var chEl = byId('sp-ch'), qEl = byId('sp-q'), nEl = byId('sp-n'), cue = byId('sp-cue'), cueText = cue.querySelector('span');
-  var t0 = new Date(S.start + 'T00:00:00').getTime();
-  var dateOf = function(i){ return new Date(t0 + i * 864e5); };
+  // 用本地日历日期逐日递增，不能按固定 86400000 毫秒推算，跨夏令时会把日期算偏
+  var startParts = S.start.split('-');
+  var dateOf = function(i){ var d = new Date(+startParts[0], +startParts[1] - 1, +startParts[2]); d.setDate(d.getDate() + i); return d; };
   var ym = function(d){ return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2); };
   var cum = [], act = [], s = 0, a = 0, max = 1;
   S.days.forEach(function(d){ s += d[0]; a += d[0] ? 1 : 0; cum.push(s); act.push(a); if (d[0] > max) max = d[0]; });
@@ -600,7 +601,7 @@ __RAIL__
     }
     if (day[1]){ qEl.className = 'story-q'; qEl.innerHTML = '<em>这天说了 ' + day[0] + ' 句，其中一句</em>「' + esc(day[1]) + '」'; }
     else if (day[0]){ qEl.className = 'story-q quiet'; qEl.innerHTML = '<em>这天说了 ' + day[0] + ' 句</em>都是很短的指令，挑不出一句能单独读的。'; }
-    else { qEl.className = 'story-q quiet'; qEl.innerHTML = '<em>这天 0 句</em>这天没跟 AI 说话。'; }
+    else { qEl.className = 'story-q quiet'; qEl.innerHTML = '<em>这天 0 句</em>这天未采到对话记录。'; }
     nEl.textContent = cum[i].toLocaleString('en-US');
     byId('sp-today').textContent = '说过话的日子 ' + act[i] + ' 天';
   }

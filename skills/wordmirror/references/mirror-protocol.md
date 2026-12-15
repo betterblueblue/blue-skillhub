@@ -38,15 +38,15 @@ Stage 1 核查原话与上下文 → 写进 evidence_brief.md 并过 check_quote
   - `confirmed`：用户看过并认可；
   - `dismissed`：用户否认或纠正，记录 `user_reply`，**之后永不再提**；
   - `archived`：更新报告复核时发现已不再成立（如后来其实做完了），在 `user_reply` 写明复核日期与依据。
-- `insights.jsonl` 只追加新行；状态变更允许原地改 `status` 和 `user_reply`，不删历史行。
+- 上例只说明字段，不手改 JSONL，不删历史行。先用 `python scripts/wm.py insight list --all` 查 ID。用户确认认可后用 `python scripts/wm.py insight set <id> confirmed --reply "用户回应"`。否决和归档也只走下列命令。
 
 ## 每次更新时的旧账复核
 
 每次跑更新报告时，逐条重验 `insights.jsonl` 中所有 `status=active` 的条目：
 - 还成立 → 留在 04 节下半，**不要在 `noticed.md` 再原样写一遍**；
-- 已经不成立 → 改 `status=archived` 并在 `user_reply` 写明依据。过时的落差比留空更伤信任。
+- 已经不成立 → 用 `python scripts/wm.py insight set <id> archived --reply "复核日期与依据"` 归档。过时的落差比留空更伤信任。
 
 ## 停止与尊重规则
 
-- 用户在交付纠错时说某条“不对 / 别提了” → 当场从 `noticed.md` 删掉，或把 `insights.jsonl` 对应行改 `dismissed` 并重跑 `render.py all`。
+- 用户在交付纠错时说某条“不对 / 别提了” → 先更正答复。经用户确认后，从 `noticed.md` 删掉对应内容；有反差账条目时用 `python scripts/wm.py insight set <id> dismissed --reply "用户回应"`。更新报告时重跑 `render.py all`。
 - 这期确实没挖出经得起推敲的发现 → 诚实写“这期没有”，宁缺毋滥，绝不拿显而易见的废话凑数。

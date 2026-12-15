@@ -28,6 +28,8 @@ materials_decisions.json    # 降噪后的拍板决定 / 个人承诺候选 / �
 materials_ai_mirror.json    # AI 评价用户的观察 + 用户纠正/反驳 AI 的回合
 materials_insights.json     # 照见候选（说了没做/转向/归一化表达漂移/注意力落差/跨工具反差）
 materials_digest.md         # 一页式矿脉总览地图（Stage 1 首读入口）
+materials_capability.json   # 旧链路兼容输出（最小占位；实际矿脉见 materials_digest.md 等）
+ingest_health.json          # 各工具采集体检报告（成功/失败/条数变化，供新鲜度对账）
 progress.json               # 初始化/更新断点记录
 chroma_index/               # 可选：本机向量索引
 
@@ -47,8 +49,11 @@ profile/insights.jsonl      # 04 跨期挂着的反差账
 profile/ai-eyes.md          # 05 AI 眼里的你
 profile/timeline.md         # 06 这几个月
 profile/note.md             # 首页「给现在的你」短笺
+profile/mirror.md           # 历史兼容：旧版镜面精选；缺 eyes_script.json 的 mirror_quotes 时才读取
 profile/eyes_script.json    # 沉浸页与首页回放的定制剧本（AI 群聊/聊天窗气泡/分区镜面/逐日高光）
 ```
+
+首次成功提取时会自动按 `assets/layers/` 的空白模板补全 `data/layers/public.md` 和 `data/layers/redact_list.json`；已有文件不会被覆盖。
 
 ## 项目层承诺账本
 

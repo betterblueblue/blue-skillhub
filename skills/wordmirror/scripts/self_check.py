@@ -6,6 +6,8 @@
   python scripts/self_check.py --strict   # 严格交付模式（引文不可验证直接判失败）
   python scripts/self_check.py --web      # 连浏览器一起验
 """
+import argparse
+import shutil
 import glob
 import json
 import os
@@ -14,12 +16,25 @@ import subprocess
 import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.chdir(BASE)
-sys.path.insert(0, os.path.join(BASE, 'scripts'))
+PROJECT = os.getcwd()
+parser = argparse.ArgumentParser(description=__doc__)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--mode', choices=['dev'])
+mode.add_argument('--strict', action='store_true')
+parser.add_argument('--web', action='store_true')
+args = parser.parse_args()
+strict = args.strict
+dev = args.mode == 'dev'
+sys.dont_write_bytecode = True
+if dev:
+    os.environ['WORD_MIRROR_HOME'] = BASE
 import _common as common
+import _privacy as privacy
 
-DATA = common.DATA
-PROD = common.PRODUCTS
+DATA = os.path.abspath(common.DATA)
+PROD = os.path.abspath(common.PRODUCTS)
+os.chdir(BASE)
+RUN = dict(capture_output=True, text=True, encoding='utf-8', errors='replace')
 
 PASS, FAIL, WARN = '✓', '✗', '!'
 results = []
@@ -36,9 +51,10 @@ OLD_NAMES = ['产出样例', '承诺追踪器', '画像与协作', '年度之书
              '能力光谱', '文娟记忆包', '时间胶囊', '提问模式', '每日传记', '跨agent人格']
 hits = []
 scan_files = []
-for pat in ['scripts/*.py', 'references/*.md', 'assets/templates/*',
-            os.path.join(PROD, '*.md'), os.path.join(PROD, 'html/*.html'), os.path.join(DATA, '*.json'),
-            '*.md']:
+patterns = ['scripts/*.py', 'references/*.md', 'assets/templates/*', '*.md']
+if not dev:
+    patterns.extend([os.path.join(PROD, '*.md'), os.path.join(PROD, 'html/*.html'), os.path.join(DATA, '*.json')])
+for pat in patterns:
     scan_files += [f for f in glob.glob(pat) if os.path.isfile(f)]
 for f in scan_files:
     if 'A1_' in f or '手调版' in f or f.replace(BS, '/').endswith('scripts/self_check.py'):
@@ -73,14 +89,16 @@ check('旧六页前身残留', not hits6, '; '.join(sorted(set(hits6))[:5]) if h
 # ===== 2. 关键文件存在 =====
 missing_core = [f for f in [
     'SKILL.md', 'README.md', 'scripts/wm.py', 'scripts/render.py', 'scripts/check_quotes.py',
-    'scripts/vecsearch.py', 'scripts/extract_all.py', 'scripts/extract_ai.py',
+    'scripts/_themes.py', 'scripts/vecsearch.py', 'scripts/extract_all.py', 'scripts/extract_ai.py',
     'scripts/compute_stats.py', 'scripts/distill_materials.py', 'scripts/distill_insights.py',
 ] if not os.path.exists(f)]
 check('关键文件存在', not missing_core, '核心文件齐全' if not missing_core else '缺: ' + ', '.join(missing_core))
 
 # ===== 3. index 链接 =====
 idx_p = os.path.join(PROD, 'html/index.html')
-if not os.path.exists(idx_p):
+if dev:
+    pass
+elif not os.path.exists(idx_p):
     check('index 链接', None, '还没有产物（先按 ingest-protocol.md 提取 + render.py all），跳过')
 else:
     t = open(idx_p, encoding='utf-8').read()
@@ -99,7 +117,9 @@ check('读页模板存在', not missing_tpl, '模板齐全' if not missing_tpl e
 
 # ===== 4b. 沉浸页产物：零外联 + 数据已注入 =====
 ae_p = os.path.join(PROD, 'html/ai-eyes.html')
-if not os.path.exists(ae_p):
+if dev:
+    pass
+elif not os.path.exists(ae_p):
     check('沉浸页产物', None, '还没生成（render.py all 会随 index 一起出；语料为空时不出），跳过')
 else:
     t = open(ae_p, encoding='utf-8').read()
@@ -125,6 +145,8 @@ required_refs = [
     'references/writeback-protocol.md',
     'references/privacy-rules.md',
     'references/mirror-protocol.md',
+    'references/mirror-letter-protocol.md',
+    'references/review-session-protocol.md',
     'references/data-locations.md',
     'scripts/wm.py',
 ]
@@ -151,9 +173,61 @@ try:
 except Exception as e:
     check('skill layers 零真实数据', False, str(e)[:80])
 
-# ===== 7. git 隐私边界（写回未进 git）=====
-r = subprocess.run(['git', 'ls-files', os.path.join(DATA, 'user_writebacks.jsonl')], capture_output=True, text=True)
-check('写回文件未进 git', not r.stdout.strip(), '未被跟踪（隐私正确）' if not r.stdout.strip() else '写回文件被 git 跟踪')
+def finish():
+    fails = sum(mark == FAIL for mark, _, _ in results)
+    warns = sum(mark == WARN for mark, _, _ in results)
+    for mark, name, detail in results:
+        print(' %s %-16s %s' % (mark, name, detail))
+    print('结果: %d 通过 / %d 警告 / %d 失败' % (len(results) - fails - warns, warns, fails))
+    if fails:
+        sys.exit(1)
+    print('结论: ' + ('出厂静态检查通过' if dev else '严格模式通过' if strict else '检查通过'))
+
+
+if dev:
+    finish()
+    sys.exit(0)
+
+# ===== 7. 在数据所在目录判断是否被跟踪 =====
+label = '写回文件未进 git'
+if not shutil.which('git') or not os.path.isdir(DATA):
+    check(label, None, '找不到 git 或数据目录，跳过')
+else:
+    try:
+        r = subprocess.run(['git', 'ls-files', '--', 'user_writebacks.jsonl'], cwd=DATA, **RUN)
+        if r.returncode != 0:
+            check(label, None, '非 Git 仓库或查询失败，跳过：' + r.stderr.strip())
+        else:
+            check(label, not r.stdout.strip(), '写回文件被 git 跟踪' if r.stdout.strip() else '未被跟踪')
+    except OSError as exc:
+        check(label, None, 'git 不可用，跳过：' + str(exc))
+
+public = os.path.join(DATA, 'layers', 'public.md')
+if os.path.isfile(public):
+    with open(public, encoding='utf-8') as stream:
+        hits = privacy.scan_privacy(stream.read(), privacy.load_redact_list(DATA))
+    check('public.md 隐私检查', not hits, '发现 %d 处敏感信息' % len(hits))
+
+
+def ingest_errors(node, path=''):
+    if isinstance(node, dict):
+        if node.get('status') == 'error':
+            yield path or '提取记录'
+        for key, val in node.items():
+            yield from ingest_errors(val, (path + '.' + key).strip('.'))
+    elif isinstance(node, list):
+        for i, val in enumerate(node):
+            yield from ingest_errors(val, f'{path}[{i}]')
+
+
+health = os.path.join(DATA, 'ingest_health.json')
+if os.path.isfile(health):
+    try:
+        with open(health, encoding='utf-8') as stream:
+            errors = list(ingest_errors(json.load(stream)))
+        check('ingest_health.json', None if errors else True, '提取失败：' + '、'.join(errors) if errors else '无提取错误')
+    except (ValueError, OSError) as exc:
+        check('ingest_health.json', False, str(exc))
 
 # ===== 8. 产品层无能力编号 =====
 leak_c = []
@@ -181,14 +255,16 @@ for f in json_targets:
         bad_json.append('%s (%s)' % (os.path.basename(f), str(e)[:50]))
 check('JSON 合法性', not bad_json, '全部合法' if not bad_json else '; '.join(bad_json))
 
-# ===== 10. compute_stats 抽样可跑 =====
+# ===== 10. 仅读取统计结果，容许文件系统时间精度误差 =====
 _cdp = os.path.join(DATA, 'corpus_dedup.jsonl')
 has_corpus = os.path.exists(_cdp) and any(l.strip() for l in open(_cdp, encoding='utf-8', errors='replace'))
 if not has_corpus:
-    check('compute_stats 可跑', None, '还没提取语料，跳过')
+    check('统计文件时效', None, '还没提取语料，跳过')
 else:
-    r = subprocess.run([sys.executable, 'scripts/compute_stats.py'], capture_output=True, text=True)
-    check('compute_stats 可跑', r.returncode == 0, '正常' if r.returncode == 0 else r.stderr[:120])
+    stats = glob.glob(os.path.join(DATA, 'stats_*.json'))
+    stale = [os.path.basename(p) for p in stats if os.path.getmtime(p) + 2 < os.path.getmtime(_cdp)]
+    check('统计文件时效', bool(stats) and not stale,
+          '缺 stats_*.json' if not stats else '早于语料：' + '、'.join(stale) if stale else '统计未过期')
 
 # ===== 11. 用户画像与六页报告源就位 =====
 has_profile = os.path.exists(os.path.join(DATA, 'profile', 'portrait.md')) or has_corpus
@@ -212,28 +288,23 @@ else:
 for label, fname in (('证据底稿就位', 'evidence_brief.md'), ('首页短笺就位', 'note.md'), ('沉浸页剧本就位', 'eyes_script.json')):
     p = os.path.join(DATA, 'profile', fname)
     if has_profile:
-        check(label, True if os.path.exists(p) else None,
-              '%s 已就位' % fname if os.path.exists(p) else '缺 %s（建议按两阶段协议生成以提升内容质量）' % fname)
+        exists = os.path.isfile(p)
+        check(label, True if exists else (False if strict and has_corpus else None),
+              '%s 已就位' % fname if exists else '缺 %s' % fname)
     else:
         check(label, None, '还没数据，跳过')
 
 # ===== 12. 产物引文严格可追溯（check_quotes，含 eyes_script.json 与日期校验）=====
-if not has_corpus:
-    check('产物引文可追溯', None, '还没提取语料，跳过')
-else:
-    strict = '--strict' in sys.argv
-    cmd = [sys.executable, 'scripts/check_quotes.py'] + (['--strict'] if strict else [])
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
-    unv = 0
-    m = re.search(r'无法验证 (\d+)', r.stdout)
-    if m:
-        unv = int(m.group(1))
-    if r.returncode == 0:
-        check('产物引文可追溯', True, '全部报告与剧本引文均可精确反查')
-    elif strict:
-        check('产物引文可追溯', False, '%d 条引文无法验证或日期不符——严格模式阻止交付' % unv)
-    else:
-        check('产物引文可追溯', None, '%d 条引文无法验证（--strict 时阻止交付）' % unv)
+cmd = [sys.executable, '-B', os.path.join(BASE, 'scripts/check_quotes.py')]
+if strict:
+    cmd.append('--strict')
+try:
+    r = subprocess.run(cmd, cwd=PROJECT, env=dict(os.environ, PYTHONIOENCODING='utf-8'), **RUN)
+    ok = True if not r.returncode else (None if not strict and r.returncode == 1 and not r.stderr else False)
+    check('产物引文可追溯', ok, '\n' + r.stdout + r.stderr)
+except (OSError, subprocess.SubprocessError) as exc:
+    check('产物引文可追溯', False, '\n'.join(str(s or '') for s in (
+        exc, getattr(exc, 'stdout', ''), getattr(exc, 'stderr', ''))))
 
 # ===== 13. 04 发现每条至少两条带日期原话 =====
 np_ = os.path.join(DATA, 'profile', 'noticed.md')
@@ -307,8 +378,36 @@ check('回放与名牌供料', True if not feed else None, '工具卡一卡一�
 
 # ===== 16. 账本合法性（promises / writebacks / insights）=====
 bad_led = []
+if any(os.path.exists(os.path.join(DATA, f)) for f in ('themes.json', 'theme_links.jsonl')):
+    try:
+        import _themes
+        _themes.load_themes(DATA, strict=True)
+        _themes.load_theme_links(DATA, strict=True)
+    except (ImportError, OSError, ValueError) as exc:
+        bad_led.append('主题记录有误：' + str(exc))
+insight_ids = set()
+
+
+def check_insight(row):
+    if 'id' in row:
+        key = row['id']
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError('发现编号不能为空。')
+        if key in insight_ids:
+            raise ValueError('发现编号重复：' + key)
+        insight_ids.add(key)
+    if row.get('status') not in ('active', 'confirmed', 'dismissed', 'archived'):
+        raise ValueError('发现的 status 不合法。')
+    if not isinstance(row.get('fact'), str) or not row['fact'].strip():
+        raise ValueError('发现的 fact 必须是非空文字。')
+
+
+try:
+    common.read_ledger(os.path.join(DATA, 'profile', 'insights.jsonl'), validate=check_insight)
+except (OSError, ValueError) as exc:
+    bad_led.append(str(exc))
 wb_ids, wb_sups = set(), []
-for name in ('promises.jsonl', 'user_writebacks.jsonl', os.path.join('profile', 'insights.jsonl')):
+for name in ('promises.jsonl', 'user_writebacks.jsonl'):
     p = os.path.join(DATA, name)
     if not os.path.exists(p):
         continue
@@ -322,10 +421,11 @@ for name in ('promises.jsonl', 'user_writebacks.jsonl', os.path.join('profile', 
                 if o.get('id'):
                     wb_ids.add(o['id'])
                 if o.get('supersedes'):
-                    wb_sups.append(o['supersedes'])
+                    ids = o['supersedes']
+                    wb_sups.extend(ids if isinstance(ids, list) else [ids])
         except Exception:
             bad_led.append('%s 第%d行不是合法JSON' % (name, i))
-dangling = [s for s in wb_sups if s not in wb_ids]
+dangling = [s for s in wb_sups if not isinstance(s, str) or s not in wb_ids]
 if dangling:
     bad_led.append('supersedes 指向不存在的 id: %s' % dangling)
 check('账本行合法', not bad_led, '全部合法' if not bad_led else '；'.join(bad_led[:3]))
@@ -351,21 +451,4 @@ else:
     check('浏览器全页加载', None, '跳过（--web 开启）')
 
 # ===== 汇总 =====
-fails = [r for r in results if r[0] == FAIL]
-warns = [r for r in results if r[0] == WARN]
-print()
-print('=' * 56)
-for mark, name, detail in results:
-    print(' %s %-16s %s' % (mark, name, detail))
-print('=' * 56)
-print('结果: %d 通过 / %d 警告 / %d 失败' % (len(results) - len(fails) - len(warns), len(warns), len(fails)))
-if fails:
-    print('结论: 有问题，按上面 ✗ 修完再交付')
-    sys.exit(1)
-if warns:
-    if '--strict' in sys.argv:
-        print('结论: 严格模式通过（剩余 ! 为可选跳过项，如加 --web 可联测浏览器）')
-    else:
-        print('结论: 有警告；交付前建议加 --strict 做严格引文与日期校验')
-else:
-    print('结论: 全绿')
+finish()

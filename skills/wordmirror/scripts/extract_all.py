@@ -1,9 +1,19 @@
-# -*- coding: utf-8 -*-
-"""统一提取管道：13 个 agent 的用户原话 -> corpus_all.jsonl
-输出格式: {agent, date, proj, sid, msg}"""
-import json, os, glob, re, sqlite3, datetime
+"""按会话提取原话，用户和助手共用存档解析与写入检查。"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
 
 import _common as common
+import _privacy
+import _registry as registry
+
 H = os.path.expanduser('~')
 BASE = common.BASE
 OUT = os.path.join(common.DATA, 'corpus_all.jsonl')
@@ -52,16 +62,16 @@ NOISE_MARKERS = (
 def clean(m):
     m = m.strip()
     if not m: return None
-    # T3 Code 等外壳包裹了 <user_request> 时，先提取内层真正的用户输入
-    um = _USER_REQ_INNER_RE.search(m)
-    if um:
-        m = um.group(1).strip()
+    # T3 Code / Antigravity 外壳：剥掉系统指令，取出 <user_request> 里的真实用户原话
+    m = common.unwrap_user_message(m).strip()
+    if not m: return None
     m = _INJECT_RE.sub(' ', m).strip()
     if not m: return None
     for key in ('## My request for Codex:', '## My request for Qoder:'):
         if key in m:
             m = m.split(key, 1)[1].strip()
     if not m: return None
+    if common.is_agent_dispatch(m): return None
     for p in BOILER_PREFIX:
         if m.startswith(p): return None
     if m.startswith('{') and ('"command"' in m[:300] or '"cwd"' in m[:300] or '"arguments"' in m[:300]): return None
@@ -74,595 +84,588 @@ def clean(m):
     m2 = re.sub(r'^\[\$[\w-]+\]\([^)]*\)\s*', '', m)
     return m2.strip() or None
 
-def write(out, agent, date, proj, sid, msg):
-    if msg and len(msg) >= 2:
-        out.write(json.dumps({'agent': agent, 'date': date, 'proj': proj, 'sid': sid, 'msg': msg}, ensure_ascii=False) + '\n')
-        return 1
-    return 0
 
 def d2s(ts):
     try:
-        if isinstance(ts, (int, float)) and ts:
-            return datetime.datetime.fromtimestamp(ts/1000 if ts > 1e12 else ts).strftime('%Y-%m-%d')
-        return str(ts)[:10] if ts else ''
-    except Exception:
+        if isinstance(ts, (int, float)):
+            return datetime.date.fromtimestamp(ts / 1000 if ts > 1e12 else ts).isoformat()
+        if isinstance(ts, str) and common.valid_date(ts[:10]):
+            return ts[:10]
+    except (ValueError, OSError, OverflowError):
+        pass
+    return ''
+
+
+def _texts(content):
+    if isinstance(content, str):
+        return [content]
+    return [p['text'] for p in content or [] if isinstance(p, dict) and
+            p.get('type', 'text') == 'text' and isinstance(p.get('text'), str)]
+
+
+def _history(record, home):
+    text = (record.get('display') or '').strip()
+    if text.startswith('/'):
         return ''
+    if not text.startswith('[Pasted text'):
+        return text
+    parts = []
+    for item in (record.get('pastedContents') or {}).values():
+        if not isinstance(item, dict):
+            continue
+        parts.extend(_texts(item.get('content')))
+        key = item.get('contentHash')
+        if not item.get('content') and key and re.fullmatch(r'[\w-]+', key):
+            cache = home / '.claude/paste-cache' / (key + '.txt')
+            if cache.is_file():
+                parts.append(cache.read_text(encoding='utf-8', errors='replace'))
+    return '\n'.join(parts)
 
-stats = {}
-def rec(agent, n, files):
-    stats[agent] = (n, files)
 
-def ex_codex(out):
-    n = f = 0
-    base = os.path.join(H, '.codex', 'sessions')
-    if not os.path.isdir(base):
-        return rec('codex', 0, 0)
-    for year in sorted(os.listdir(base)):
-        yd = os.path.join(base, year)
-        if not os.path.isdir(yd): continue
-        for month in sorted(os.listdir(yd)):
-            md = os.path.join(yd, month)
-            if not os.path.isdir(md): continue
-            for day in sorted(os.listdir(md)):
-                dd = os.path.join(md, day)
-                if not os.path.isdir(dd): continue
-                for fn in os.listdir(dd):
-                    if not fn.endswith('.jsonl'): continue
-                    f += 1
-                    sid = cwd = None
-                    with open(os.path.join(dd, fn), encoding='utf-8', errors='replace') as _fh:
-                        for line in _fh:
-                            try: o = json.loads(line)
-                            except Exception: continue
-                            t, p = o.get('type'), o.get('payload', {})
-                            if t == 'session_meta':
-                                sid, cwd = p.get('id'), p.get('cwd'); continue
-                            if t == 'event_msg' and p.get('type') == 'user_message':
-                                m = p.get('message')
-                                if isinstance(m, str):
-                                    n += write(out, 'codex', d2s(o.get('timestamp','')), cwd, sid, clean(m))
-                            # 2026-08+ 新版 rollout：用户消息改为 response_item/message（role=user，content 数组）
-                            if t == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user':
-                                c = p.get('content', [])
-                                m = ' '.join(x.get('text', '') for x in c if isinstance(x, dict)) if isinstance(c, list) else ''
-                                if isinstance(m, str) and m.strip():
-                                    n += write(out, 'codex', d2s(o.get('timestamp','')), cwd, sid, clean(m))
-    rec('codex', n, f)
+def _zcode_synthetic_message(data):
+    """zcode 把注入提醒/系统摘要也写成 role=user；靠 synthetic 与 semantics 识别，避免混进用户原话。"""
+    if not isinstance(data, dict):
+        return True
+    if data.get('synthetic') is True:
+        return True
+    sem = data.get('semantics')
+    if isinstance(sem, dict):
+        if sem.get('origin') in ('agent_runtime', 'system'):
+            return True
+        if sem.get('kind') in ('system_reminder', 'todo_reminder', 'background_notification',
+                               'compact_summary', 'timeline_event'):
+            return True
+        if sem.get('transcriptVisibility') == 'hidden' or sem.get('uiVisibility') == 'hidden':
+            return True
+    meta = data.get('metadata')
+    if isinstance(meta, dict):
+        if meta.get('visibility') == 'model-only':
+            return True
+        runtime = meta.get('runtimeMessage')
+        if isinstance(runtime, dict) and runtime.get('source') in (
+                'total_tokens_reminder', 'environment', 'todo_reminder'):
+            return True
+    return False
 
-def ex_claude(out):
-    n = f = 0
-    for path in glob.glob(os.path.join(H, '.claude', 'projects', '*', '*.jsonl')):
-        f += 1
-        proj = os.path.basename(os.path.dirname(path))
-        sid = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding='utf-8', errors='replace') as _fh:
-            for line in _fh:
-                try: o = json.loads(line)
-                except Exception: continue
-                if o.get('type') != 'user': continue
-                c = o.get('message', {}).get('content')
-                texts = []
-                if isinstance(c, str): texts.append(c)
-                elif isinstance(c, list):
-                    for part in c:
-                        if isinstance(part, dict) and part.get('type') == 'text':
-                            texts.append(part.get('text',''))
-                for t in texts:
-                    n += write(out, 'claude-code', d2s(o.get('timestamp','')), proj, sid, clean(t))
-    # history.jsonl：Claude Code 主历史，每行一条用户 prompt（含已被清理会话的旧 prompt）。
-    # display 是用户输入；/ 开头是斜杠命令，跳过；粘贴的内容在 pastedContents 里。
-    hp = os.path.join(H, '.claude', 'history.jsonl')
-    if os.path.isfile(hp):
-        f += 1
-        with open(hp, encoding='utf-8', errors='replace') as _fh:
-            for line in _fh:
-                try: o = json.loads(line)
-                except Exception: continue
-                m = (o.get('display') or '').strip()
-                if not m or m.startswith('/'):
+
+def _zcode_part_text(data):
+    """兼容 zcode part.data 的正文格式：text 字符串，或 content 字符串/文本块列表。"""
+    if not isinstance(data, dict):
+        return None
+    if data.get('type') not in (None, 'text'):
+        return None
+    text = data.get('text')
+    if isinstance(text, str):
+        return text
+    content = data.get('content')
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [p.get('text') for p in content
+                 if isinstance(p, dict) and p.get('type', 'text') == 'text' and isinstance(p.get('text'), str)]
+        if parts:
+            return '\n'.join(parts)
+    return None
+
+
+class SessionReader:
+    """一个工具的一次采集；同一会话跨文件连续编号。"""
+    def __init__(self, agent, home, ai_clean=None):
+        self.agent = agent
+        self.home = Path(home)
+        self.ai = ai_clean is not None
+        self.clean = ai_clean or clean
+        self.role = 'assistant' if self.ai else 'user'
+        self.seq = Counter()
+        self.health = dict(status='skipped', files_scanned=0, rows=0, bad_lines=0, error='')
+
+    def parse(self, raw):
+        try:
+            value = json.loads(raw)
+            if isinstance(value, dict):
+                return value
+        except (ValueError, TypeError):
+            pass
+        self.health['bad_lines'] += 1
+        return {}
+
+    def rows(self):
+        for path in registry.source_files(self.agent, self.home):
+            if self.ai and self.agent == 'claude-code' and (
+                    path.parent == self.home / '.claude' or path.name == 'history.jsonl'):
+                continue
+            self.health['files_scanned'] += 1
+            self.path = path
+            self.mtime = d2s(path.stat().st_mtime)
+            source = hashlib.sha256(str(path).encode()).hexdigest()[:16] + ''.join(path.suffixes)
+            kind = registry.get_agent_meta(self.agent)['kind']
+            if kind == 'sqlite':
+                with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+                    yield from self.messages(self.database(db), source)
+            elif kind == 'zstd':
+                yield from self.messages(self.dsh(), source)
+            elif kind == 'jsonl' and path.suffix == '.zst':
+                try:
+                    import zstandard
+                except ImportError:
+                    self.health['bad_lines'] += 1
                     continue
-                if m.startswith('[Pasted text'):
-                    parts = []
-                    for v in (o.get('pastedContents') or {}).values():
-                        if isinstance(v, dict):
-                            c = v.get('content')
-                            if isinstance(c, str):
-                                parts.append(c)
-                            elif isinstance(c, list):
-                                for item in c:
-                                    if isinstance(item, dict) and item.get('type') == 'text':
-                                        parts.append(item.get('text', ''))
-                            elif v.get('contentHash'):  # 只有哈希：去 paste-cache 找正文
-                                cf = os.path.join(H, '.claude', 'paste-cache', v['contentHash'] + '.txt')
-                                if os.path.isfile(cf):
-                                    try:
-                                        parts.append(open(cf, encoding='utf-8', errors='replace').read())
-                                    except Exception:
-                                        pass
-                    full = '\n'.join(x for x in parts if x).strip()
-                    if full:
-                        m = full
-                    else:
+                try:
+                    with zstandard.open(path, 'rt', encoding='utf-8', errors='replace') as stream:
+                        yield from self.messages(self.events(stream), source)
+                except Exception:
+                    self.health['bad_lines'] += 1
+                    continue
+            else:
+                with path.open(encoding='utf-8-sig', errors='replace') as stream:
+                    events = self.catpaw(stream) if kind == 'txt' else self.events(stream)
+                    yield from self.messages(events, source)
+        if self.health['files_scanned']:
+            self.health['status'] = 'ok' if self.health['rows'] else 'empty'
+
+    def messages(self, events, source):
+        short = self.agent in ('catpaw', 'cursor', 'dsh')
+        for sid, proj, ts, text, fallback in events:
+            if not isinstance(text, str) or (self.ai and not short and len(text) <= 30):
+                continue
+            msg = self.clean(text)
+            if not msg or len(msg) < (10 if self.ai else 2):
+                continue
+            date = d2s(ts)
+            confidence = 'exact' if date else 'inferred' if fallback else 'file_mtime'
+            date = date or fallback or self.mtime
+            self.seq[sid] += 1
+            seq = self.seq[sid]
+            mid = common.make_msg_id(self.agent, self.role, date, sid, seq, msg)
+            self.health['rows'] += 1
+            yield dict(agent=self.agent, date=date, proj=proj, sid=sid, msg=msg, msg_id=mid,
+                       seq=seq, ts=ts, date_confidence=confidence, source_file=source)
+
+    def events(self, stream):
+        agent, path = self.agent, self.path
+        sid, proj = path.stem, path.parent.name
+        if agent == 'qwen':
+            proj = path.parents[1].name
+        elif agent == 'antigravity':
+            sid = path.parents[2].name
+            proj = sid[:8]
+        elif agent == 'codex':
+            proj = ''
+        for line in stream:
+            if not line.strip():
+                continue
+            o = self.parse(line)
+            kind, ts = o.get('type'), o.get('timestamp')
+            if agent == 'codex':
+                p = o.get('payload') or {}
+                if kind == 'session_meta':
+                    sid, proj = p.get('id') or sid, p.get('cwd')
+                elif kind == 'event_msg' and p.get('type') == ('agent_message' if self.ai else 'user_message'):
+                    yield sid, proj, ts, p.get('message'), None
+                elif kind == 'response_item' and p.get('type') == 'message' and p.get('role') == self.role:
+                    parts = [c.get('text', '') for c in p.get('content', []) if isinstance(c, dict)]
+                    yield sid, proj, ts, ' '.join(parts), None
+            elif agent == 'claude-code' and (path.parent == self.home / '.claude' or path.name == 'history.jsonl'):
+                yield o.get('sessionId', ''), o.get('project', ''), ts, _history(o, self.home), None
+            elif agent in ('claude-code', 'qwen', 'pi'):
+                message = o.get('message') or {}
+                if agent == 'pi':
+                    if kind != 'message' or message.get('role') != self.role:
                         continue
-                m = clean(m)
-                if m:
-                    n += write(out, 'claude-code', d2s(o.get('timestamp', '')), o.get('project', ''), o.get('sessionId', ''), m)
-    rec('claude-code', n, f)
-
-def ex_qwen(out):
-    n = f = 0
-    for path in glob.glob(os.path.join(H, '.qwen', 'projects', '*', 'chats', '*.jsonl')):
-        f += 1
-        proj = os.path.basename(os.path.dirname(os.path.dirname(path)))
-        sid = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding='utf-8', errors='replace') as _fh:
-            for line in _fh:
-                try: o = json.loads(line)
-                except Exception: continue
-                if o.get('type') != 'user': continue
-                texts = []
-                msg = o.get('message', {})
-                c = msg.get('content')
-                if isinstance(c, str): texts.append(c)
-                elif isinstance(c, list):
-                    for part in c:
-                        if isinstance(part, dict) and part.get('type') == 'text':
-                            texts.append(part.get('text',''))
-                for part in (msg.get('parts') or []):
-                    if isinstance(part, dict) and isinstance(part.get('text'), str):
-                        texts.append(part['text'])
-                for t in texts:
-                    n += write(out, 'qwen', d2s(o.get('timestamp','')), o.get('cwd') or proj, sid, clean(t))
-    rec('qwen', n, f)
-
-def ex_workbuddy(out):
-    n = f = 0
-    for path in glob.glob(os.path.join(H, '.workbuddy', 'projects', '*', '*.jsonl')):
-        f += 1
-        proj = os.path.basename(os.path.dirname(path))
-        sid = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding='utf-8', errors='replace') as _fh:
-            for line in _fh:
-                try: o = json.loads(line)
-                except Exception: continue
-                if o.get('type') != 'message' or o.get('role') != 'user': continue
-                texts = []
-                for part in o.get('content', []):
-                    if isinstance(part, dict) and isinstance(part.get('text'), str):
-                        texts.append(part['text'])
-                m = '\n'.join(texts)
-                m = re.sub(r'<system-reminder.*?</system-reminder>', ' ', m, flags=re.S)
-                m = re.sub(r'<cb_summary>.*?</cb_summary>', ' ', m, flags=re.S)
-                m = re.sub(r'<user_query>(.*?)</user_query>', r'\1', m, flags=re.S)
-                m = re.sub(r'<previous_assistant_message>.*?</previous_assistant_message>', ' ', m, flags=re.S)
-                n += write(out, 'workbuddy', d2s(o.get('timestamp','')), proj, sid, clean(m))
-    rec('workbuddy', n, f)
-
-def ex_zcode(out):
-    n = 0
-    try:
-        con = sqlite3.connect(os.path.join(H, '.zcode', 'cli', 'db', 'db.sqlite'))
-        cur = con.cursor()
-        # user message id 集合（message.data 只有元数据，正文在 part 表）
-        user_msgs, msg_sess, msg_time = {}, {}, {}
-        for (mid, sid, tc, data) in cur.execute('select id, session_id, time_created, data from message'):
-            try: o = json.loads(data)
-            except Exception: continue
-            if o.get('role') == 'user':
-                user_msgs[mid] = True
-                msg_sess[mid] = sid
-                msg_time[mid] = tc
-        sess_proj = {}
-        for (sid, d) in cur.execute('select id, directory from session'):
-            sess_proj[sid] = d or ''
-        for (pid, mid, sid, tc, data) in cur.execute('select id, message_id, session_id, time_created, data from part'):
-            if mid not in user_msgs: continue
-            try: o = json.loads(data)
-            except Exception: continue
-            t = o.get('text')
-            if isinstance(t, str) and t.strip():
-                m = re.sub(r'<system-reminder.*?</system-reminder>', ' ', t, flags=re.S)
-                n += write(out, 'zcode', d2s(msg_time.get(mid) or tc), sess_proj.get(sid, sid[:8]), sid, clean(m))
-    except Exception as e:
-        print('zcode err', e)
-    rec('zcode', n, 1)
-
-def ex_grok(out):
-    n = 0
-    path = os.path.join(H, '.grok', 'logs', 'unified.jsonl')
-    if not os.path.exists(path):
-        return rec('grok', 0, 0)
-    with open(path, encoding='utf-8', errors='replace') as _fh:
-        for line in _fh:
-            try: o = json.loads(line)
-            except Exception: continue
-            if o.get('src') != 'shell': continue
-            ctx = o.get('ctx', {})
-            if isinstance(ctx, dict) and ctx.get('prompt_text'):
-                n += write(out, 'grok', d2s(o.get('ts','')), 'grok', str(o.get('sid','')), clean(str(ctx['prompt_text'])))
-    rec('grok', n, 1)
-
-def ex_pi(out):
-    n = f = 0
-    for path in glob.glob(os.path.join(H, '.pi', 'agent', 'sessions', '*', '*.jsonl')):
-        f += 1
-        proj = os.path.basename(os.path.dirname(path))
-        sid = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding='utf-8', errors='replace') as _fh:
-            for line in _fh:
-                try: o = json.loads(line)
-                except Exception: continue
-                if o.get('type') != 'message': continue
-                msg = o.get('message', {})
-                if msg.get('role') != 'user': continue
-                texts = []
-                for part in msg.get('content', []):
-                    if isinstance(part, dict) and part.get('type') == 'text':
-                        texts.append(part.get('text',''))
-                n += write(out, 'pi', d2s(o.get('timestamp','')), proj, sid, clean('\n'.join(texts)))
-    rec('pi', n, f)
-
-def ex_atomcode(out):
-    n = f = 0
-    for path in glob.glob(os.path.join(H, '.atomcode', 'datalog', '*', '*.jsonl')):
-        f += 1
-        proj = os.path.basename(os.path.dirname(path))
-        base = os.path.splitext(os.path.basename(path))[0]
-        date = base[:10]
-        with open(path, encoding='utf-8', errors='replace') as _fh:
-            for line in _fh:
-                try: o = json.loads(line)
-                except Exception: continue
+                elif kind != self.role:
+                    continue
+                parts = _texts(message.get('content'))
+                project = proj
+                if agent == 'qwen':
+                    parts.extend(_texts(message.get('parts')))
+                    project = o.get('cwd') or proj
+                if self.ai or agent == 'pi':
+                    parts = ['\n'.join(parts)]
+                for text in parts:
+                    yield sid, project, ts, text, None
+            elif agent == 'workbuddy' and kind == 'message' and o.get('role') == self.role:
+                if self.ai and o.get('status') == 'incomplete':
+                    continue
+                text = '\n'.join(p['text'] for p in o.get('content', [])
+                                 if isinstance(p, dict) and isinstance(p.get('text'), str))
+                if not self.ai:
+                    text = re.sub(r'<(system-reminder|cb_summary|previous_assistant_message).*?</\1>', ' ', text, flags=re.S)
+                    text = re.sub(r'</?user_query>', '', text)
+                yield sid, proj, ts, text, None
+            elif agent == 'atomcode':
                 for msg in o.get('messages', []):
-                    if str(msg.get('role', '')).lower() != 'user': continue
-                    c = msg.get('content', {})
-                    t = c.get('Text') if isinstance(c, dict) else None
-                    if t:
-                        n += write(out, 'atomcode', date, proj, base, clean(t))
-    rec('atomcode', n, f)
+                    if str(msg.get('role')).lower() == self.role:
+                        content = msg.get('content')
+                        if isinstance(content, dict):
+                            yield sid, proj, msg.get('timestamp', ts), content.get('Text'), d2s(sid)
+            elif agent == 'grok' and o.get('src') == 'shell':
+                ctx = o.get('ctx')
+                if isinstance(ctx, dict) and ctx.get('prompt_text'):
+                    yield str(o.get('sid', '')), 'grok', o.get('ts'), str(ctx['prompt_text']), None
+            elif agent == 'antigravity':
+                text = o.get('content')
+                if self.ai and kind in ('PLANNER_RESPONSE', 'MODEL_FINAL', 'FINAL_RESPONSE', 'AGENT_RESPONSE', 'MODEL_RESPONSE'):
+                    yield sid, proj, o.get('created_at'), text, None
+                elif not self.ai and kind == 'USER_INPUT' and isinstance(text, str):
+                    text = re.sub(r'^<USER_REQUEST>\s*', '', text).split('</USER_REQUEST>')[0]
+                    yield sid, proj, o.get('created_at'), text, None
 
-def ex_antigravity(out):
-    # 数据源：brain transcript.jsonl（明文，type=USER_INPUT 即用户原话）；conversations/*.db 是 protobuf 二进制，弃用
-    # IDE 数据在 .gemini/antigravity/，CLI（1.1.x）在 .gemini/antigravity-cli/，brain 结构相同，两棵树都收
-    n = f = 0
-    roots = ('antigravity', 'antigravity-cli')
-    for root in roots:
-        for tf in glob.glob(os.path.join(H, '.gemini', root, 'brain', '*', '.system_generated', 'logs', 'transcript.jsonl')):
-            f += 1
-            cid = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(tf))))
-            with open(tf, encoding='utf-8', errors='replace') as _fh:
-                for line in _fh:
-                    try: o = json.loads(line)
-                    except Exception: continue
-                    if o.get('type') != 'USER_INPUT': continue
-                    c = o.get('content', '')
-                    if not isinstance(c, str) or not c.strip(): continue
-                    c = re.sub(r'^<USER_REQUEST>\s*', '', c).strip()
-                    c = re.sub(r'</USER_REQUEST>.*$', '', c, flags=re.S).strip()
-                    n += write(out, 'antigravity', d2s(o.get('created_at', '')), cid[:8], cid, clean(c))
-    rec('antigravity', n, f)
+    def catpaw(self, stream):
+        proj = self.path.parents[2].name.split('--', 1)[-1]
+        sid = self.path.parents[1].name
+        buf, active = [], False
+        for line in stream:
+            s = line.strip()
+            if s in ('user:', 'assistant:') or s.startswith(('[Thinking]', '[Tool call]', '[Tool result]')):
+                if buf:
+                    yield sid, proj, None, '\n'.join(buf), None
+                buf, active = [], s == self.role + ':'
+            elif active:
+                if self.ai:
+                    buf.append(line.rstrip('\n'))
+                else:
+                    text = re.sub(r'^<user_query>|</user_query>$', '', s).strip()
+                    if text:
+                        buf.append(text)
+        if buf:
+            yield sid, proj, None, '\n'.join(buf), None
 
-def ex_catpaw(out):
-    # CatPaw IDE 版：transcript.txt 里 user:\n<user_query>...</user_query> 是用户原话；
-    # assistant: 后面是 AI 回复，[Thinking]/[Tool call]/[Tool result] 是内部过程（跳过）。
-    # transcript 无逐条时间戳 → 日期用文件 mtime 近似（会话文件的最后改动时间）。
-    n = f = 0
-    base = os.path.join(H, '.catpaw', 'projects')
-    if not os.path.isdir(base):
-        return rec('catpaw', 0, 0)
-    for proj_dir in os.listdir(base):
-        pd = os.path.join(base, proj_dir)
-        if not os.path.isdir(pd):
-            continue
-        for sess_dir in os.listdir(pd):
-            tf = os.path.join(pd, sess_dir, 'agent-transcripts', 'transcript.txt')
-            if not os.path.isfile(tf):
-                continue
-            f += 1
-            # 项目目录名形如 'idee--agent-反代'，取 '--' 之后的部分
-            proj = proj_dir.split('--', 1)[1] if '--' in proj_dir else proj_dir
-            sid = sess_dir
-            date = datetime.date.fromtimestamp(os.path.getmtime(tf)).strftime('%Y-%m-%d')
-            buf = []
-            in_user = False
-            with open(tf, encoding='utf-8', errors='replace') as _fh:
-                for line in _fh:
-                    st = line.strip()
-                    if st == 'user:':
-                        if in_user and buf:
-                            m = clean('\n'.join(buf))
-                            if m:
-                                n += write(out, 'catpaw', date, proj, sid, m)
-                        in_user = True
-                        buf = []
-                        continue
-                    if st == 'assistant:' or st.startswith('[Thinking]') or st.startswith('[Tool call]') or st.startswith('[Tool result]'):
-                        if in_user and buf:
-                            m = clean('\n'.join(buf))
-                            if m:
-                                n += write(out, 'catpaw', date, proj, sid, m)
-                        in_user = False
-                        buf = []
-                        continue
-                    if in_user:
-                        t = st
-                        if t == '<user_query>' or t == '</user_query>':
-                            continue
-                        if t.startswith('<user_query>'):
-                            t = t[len('<user_query>'):].strip()
-                        if t.endswith('</user_query>'):
-                            t = t[:-len('</user_query>')].strip()
-                        if t:
-                            buf.append(t)
-            if in_user and buf:
-                m = clean('\n'.join(buf))
-                if m:
-                    n += write(out, 'catpaw', date, proj, sid, m)
-    rec('catpaw', n, f)
-
-def ex_dsh(out):
-    # DeepSeek Harness：~/.dsh/sessions/*/*/session.jsonl.zstd（zstd 压缩 jsonl）。
-    # 用户原话 = type=user/message 的 data.content[].text；session 行给 cwd（项目）和 id。
-    n = f = 0
-    base = os.path.join(H, '.dsh', 'sessions')
-    if not os.path.isdir(base):
-        return rec('dsh', 0, 0)
-    try:
+    def dsh(self):
         import zstandard
-    except ImportError:
-        print('dsh 跳过：缺 zstandard，先 pip install zstandard 再跑')
-        return rec('dsh', 0, 0)
-    dctx = zstandard.ZstdDecompressor()
-    for proj_dir in os.listdir(base):
-        pd = os.path.join(base, proj_dir)
-        if not os.path.isdir(pd):
-            continue
-        for sess_dir in os.listdir(pd):
-            sf = os.path.join(pd, sess_dir, 'session.jsonl.zstd')
-            if not os.path.isfile(sf):
-                continue
-            f += 1
-            sid = sess_dir
-            proj = proj_dir.strip('-')
-            try:
-                with open(sf, 'rb') as fh:
-                    with dctx.stream_reader(fh) as r:
-                        data = r.read()
-            except Exception:
-                continue
-            for ln in data.decode('utf-8', 'replace').splitlines():
-                try:
-                    o = json.loads(ln)
-                except Exception:
-                    continue
-                t = o.get('type')
-                if t == 'session':
-                    cwd = o.get('cwd', '')
-                    if cwd:
-                        proj = os.path.basename(cwd.rstrip('\\/'))
-                    continue
-                if t == 'user/message':
-                    texts = []
-                    for part in (o.get('data') or {}).get('content', []):
-                        if isinstance(part, dict) and part.get('type') == 'text':
-                            texts.append(part.get('text', ''))
-                    m = clean('\n'.join(texts))
-                    if m:
-                        n += write(out, 'dsh', d2s(o.get('time', '')), proj, sid, m)
-    rec('dsh', n, f)
+        sid, proj = self.path.parent.name, self.path.parents[1].name.strip('-')
+        steps = {}
+        with zstandard.open(self.path, 'rt', encoding='utf-8', errors='replace') as stream:
+            for line in stream:
+                o = self.parse(line)
+                data = o.get('data') or {}
+                if o.get('type') == 'session' and o.get('cwd'):
+                    proj = Path(o['cwd']).name
+                elif not self.ai and o.get('type') == 'user/message':
+                    yield sid, proj, o.get('time'), '\n'.join(_texts(data.get('content'))), None
+                elif self.ai and o.get('type') == 'text-chunks':
+                    key = data.get('turn'), data.get('step')
+                    step = steps.setdefault(key, dict(texts=[], ts=None))
+                    step['ts'] = step['ts'] or o.get('time0') or o.get('time')
+                    step['texts'].extend(x for x in data.get('texts') or [] if isinstance(x, str))
+        for step in steps.values():
+            yield sid, proj, step['ts'], ''.join(step['texts']), None
 
-def ex_cursor(out):
-    # Cursor：%APPDATA%\Cursor\User\{globalStorage,workspaceStorage}\state.vscdb（sqlite）。
-    # 气泡在 cursorDiskKV 表：key=bubbleId:<composerId>:<bubbleId>，value JSON，
-    # type=1 用户 / type=2 AI，正文在 richText（ProseMirror JSON，递归取 text 节点），
-    # createdAt 是 ISO 日期；会话头 composerHeaders 给 composerId -> workspaceId 映射。
-    n = f = 0
-    bases = []
-    appdata = os.environ.get('APPDATA')
-    if appdata:
-        bases.append(os.path.join(appdata, 'Cursor', 'User'))
-    bases += [
-        os.path.join(H, 'Library', 'Application Support', 'Cursor', 'User'),  # macOS
-        os.path.join(H, '.config', 'Cursor', 'User'),                          # Linux
-        os.path.join(H, 'AppData', 'Roaming', 'Cursor', 'User'),               # Windows 兜底
-    ]
-
-    def _texts(node, acc):
-        if isinstance(node, dict):
-            t = node.get('text')
-            if isinstance(t, str):
-                acc.append(t)
-            for v in node.values():
-                _texts(v, acc)
-        elif isinstance(node, list):
-            for v in node:
-                _texts(v, acc)
-
-    dbs = []
-    for base in bases:
-        if not os.path.isdir(base):
-            continue
-        g = os.path.join(base, 'globalStorage', 'state.vscdb')
-        if os.path.isfile(g):
-            dbs.append(g)
-        ws = os.path.join(base, 'workspaceStorage')
-        if os.path.isdir(ws):
-            for d in os.listdir(ws):
-                p = os.path.join(ws, d, 'state.vscdb')
-                if os.path.isfile(p):
-                    dbs.append(p)
-    if not dbs:
-        return rec('cursor', 0, 0)
-    for db in dbs:
-        f += 1
-        cid_ws = {}
-        try:
-            con = sqlite3.connect(db)
-            cur = con.cursor()
-            try:
-                for cid, wsid in cur.execute('select composerId, workspaceId from composerHeaders'):
-                    cid_ws[cid] = wsid or ''
-            except Exception:
-                pass
-            try:
-                cur.execute("select key, value from cursorDiskKV where key like 'bubbleId:%' and value is not null")
-                rows = cur.fetchall()
-            except Exception:
-                rows = []
-            con.close()
-        except Exception:
-            continue
-        for key, val in rows:
-            s = val.decode('utf-8', 'replace') if isinstance(val, bytes) else val
-            try:
-                o = json.loads(s)
-            except Exception:
-                continue
-            if o.get('type') != 1:
-                continue
-            rt = o.get('richText')
-            if not isinstance(rt, str):
-                continue
-            try:
-                doc = json.loads(rt)
-            except Exception:
-                continue
-            acc = []
-            _texts(doc, acc)
-            m = clean(''.join(acc))
-            if m:
-                parts = key.split(':')
-                cid = parts[1] if len(parts) > 1 else ''
-                proj = cid_ws.get(cid, cid[:8])
-                n += write(out, 'cursor', (o.get('createdAt') or '')[:10], proj, cid, m)
-    rec('cursor', n, f)
-
-def ex_devin(out):
-    # Devin 两个客户端：
-    #   CLI → %APPDATA%\devin\cli\sessions.db 的 prompt_history（timestamp 是 epoch 秒；
-    #         sessions.working_directory 给项目名，is_shell=1 是 shell 输入不算原话）
-    #   GUI → %APPDATA%\devin\User\acp-messages\*.db，每库一会话；messages 表
-    #         kind=user_message 的 payload.content[].content.text 是原话，
-    #         _meta['cognition.ai/timestamp'] 是 ISO 时间；项目目录从工具调用 payload 的 cwd 反推
-    n = f = 0
-    appdata = os.environ.get('APPDATA') or os.path.join(H, 'AppData', 'Roaming')
-    db = os.path.join(appdata, 'devin', 'cli', 'sessions.db')
-    if os.path.isfile(db):
-        try:
-            con = sqlite3.connect(db)
-            sess_proj = {}
-            for sid, wd in con.execute('select id, working_directory from sessions'):
-                sess_proj[sid] = os.path.basename((wd or '').rstrip('\\/')) or (sid or '')[:8]
-            for content, ts, sid in con.execute('select content, timestamp, session_id from prompt_history where is_shell = 0'):
-                n += write(out, 'devin-cli', d2s(ts), sess_proj.get(sid, ''), sid or '', clean(str(content)))
-            con.close()
-            f += 1
-        except Exception as e:
-            print('devin-cli err', e)
-    for db in glob.glob(os.path.join(appdata, 'devin', 'User', 'acp-messages', '*.db')):
-        f += 1
-        sid = os.path.splitext(os.path.basename(db))[0]
-        # 部分 user_message_chunk 没有 _meta 时间戳——沿用会话内上一条消息的时间，兜底取文件 mtime
-        last_ts = ''
-        fb_date = datetime.date.fromtimestamp(os.path.getmtime(db)).strftime('%Y-%m-%d')
-        proj = ''
-        try:
-            con = sqlite3.connect(db)
-            for kind, payload in con.execute('select kind, payload from messages order by position'):
-                if kind == 'tool_call' and not proj:
-                    m = re.search(r'"(?:cwd|workdir|directory)"\s*:\s*"([^"]+)"', payload)
-                    if m:
-                        proj = os.path.basename(m.group(1).rstrip('\\/'))
-                if kind != 'user_message':
+    def database(self, db):
+        if self.agent == 'zcode':
+            projects = dict(db.execute('select id, directory from session'))
+            times = {}
+            for mid, ts, raw in db.execute('select id, time_created, data from message'):
+                data = self.parse(raw)
+                if not isinstance(data, dict) or data.get('role') != self.role:
                     continue
-                try:
-                    o = json.loads(payload)
-                except Exception:
+                if data.get('synthetic') is True or (not self.ai and _zcode_synthetic_message(data)):
                     continue
-                texts = []
-                for c in o.get('content', []):
-                    if not isinstance(c, dict):
+                created = ts
+                if not created and isinstance(data.get('time'), dict):
+                    created = data['time'].get('created')
+                times[mid] = created
+            query = 'select message_id, session_id, time_created, data from part order by time_created, id'
+            for mid, sid, ts, raw in db.execute(query):
+                if mid in times:
+                    data = self.parse(raw)
+                    if isinstance(data, dict) and data.get('synthetic') is True:
                         continue
-                    inner = c.get('content') or {}
+                    text = _zcode_part_text(data)
+                    if isinstance(text, str) and not self.ai:
+                        text = re.sub(r'<system-reminder.*?</system-reminder>', ' ', text, flags=re.S)
+                    created = times[mid] or ts
+                    if not created and isinstance(data, dict) and isinstance(data.get('time'), dict):
+                        created = data['time'].get('start')
+                    yield sid, projects.get(sid, (sid or '')[:8]), created, text, None
+        elif self.agent == 'cursor':
+            yield from self.cursor(db)
+        elif self.agent == 'devin-cli':
+            projects = {sid: Path(wd or '').name or (sid or '')[:8]
+                        for sid, wd in db.execute('select id, working_directory from sessions')}
+            if not self.ai:
+                query = 'select content, timestamp, session_id from prompt_history where is_shell = 0 order by timestamp, rowid'
+                for text, ts, sid in db.execute(query):
+                    yield sid or '', projects.get(sid, ''), ts, text, None
+                return
+            seen = set()
+            query = 'select session_id, chat_message, created_at from message_nodes order by row_id'
+            for pos, (sid, raw, ts) in enumerate(db.execute(query), 1):
+                o = self.parse(raw)
+                if o.get('role') != 'assistant':
+                    continue
+                text = o.get('content')
+                if not isinstance(text, str):
+                    continue
+                mid = o.get('message_id') or (self.path, pos, hashlib.sha256(text.encode()).digest())
+                if (sid, mid) not in seen:
+                    seen.add((sid, mid))
+                    yield sid, projects.get(sid, ''), ts, text, None
+        elif self.agent == 'devin-gui':
+            sid, proj, last_date = self.path.stem, '', ''
+            for kind, payload in db.execute('select kind, payload from messages order by position'):
+                if kind == 'tool_call' and not proj:
+                    match = re.search(r'"(?:cwd|workdir|directory)"\s*:\s*"([^"]+)"', payload)
+                    if match:
+                        proj = Path(match.group(1)).name
+                if kind != ('agent_message' if self.ai else 'user_message'):
+                    continue
+                texts, ts = [], None
+                for part in self.parse(payload).get('content', []):
+                    if not isinstance(part, dict):
+                        continue
+                    inner = part.get('content') or {}
                     if isinstance(inner, dict) and inner.get('type') == 'text':
                         texts.append(inner.get('text', ''))
-                    t0 = (c.get('_meta') or {}).get('cognition.ai/timestamp')
-                    if t0:
-                        last_ts = t0
-                n += write(out, 'devin-gui', d2s(last_ts) or fb_date, proj or sid[:8], sid, clean('\n'.join(texts)))
-            con.close()
-        except Exception as e:
-            print('devin-gui err', os.path.basename(db), e)
-    rec('devin', n, f)
+                    ts = (part.get('_meta') or {}).get('cognition.ai/timestamp') or ts
+                yield sid, proj or sid[:8], ts, '\n'.join(texts), last_date
+                last_date = d2s(ts) or last_date
+
+    def cursor(self, db):
+        tables = {name for name, in db.execute('select name from sqlite_master')}
+        if 'cursorDiskKV' not in tables:
+            return
+        projects = {}
+        if 'composerHeaders' in tables:
+            projects = dict(db.execute('select composerId, workspaceId from composerHeaders'))
+        bubbles = []
+        query = "select key, value from cursorDiskKV where key like 'bubbleId:%' and value is not null"
+        for key, raw in db.execute(query):
+            o = self.parse(raw)
+            if o.get('type') != (2 if self.ai else 1):
+                continue
+            if self.ai:
+                text = o.get('text')
+            elif isinstance(o.get('richText'), str):
+                text = ''.join(_rich_text(self.parse(o['richText'])))
+            else:
+                continue
+            sid = key.split(':')[1]
+            bubbles.append((sid, projects.get(sid, sid[:8]), o.get('createdAt'), text, None))
+        yield from sorted(bubbles, key=lambda row: str(row[2] or ''))
 
 
-ALL = [ex_codex, ex_claude, ex_qwen, ex_workbuddy, ex_zcode, ex_grok, ex_pi, ex_atomcode, ex_antigravity, ex_catpaw, ex_dsh, ex_cursor, ex_devin]
+def _rich_text(node):
+    if isinstance(node, dict):
+        if isinstance(node.get('text'), str):
+            yield node['text']
+        for child in node.values():
+            yield from _rich_text(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from _rich_text(child)
+
+
+def bind_extractors(namespace, ai_clean=None):
+    """保留原来的 ex_工具名(out) 调用方式。"""
+    def bind(name, agents):
+        def extract(out):
+            for agent in agents:
+                reader = SessionReader(agent, namespace['H'], ai_clean)
+                for row in reader.rows():
+                    out.write(json.dumps(row, ensure_ascii=False) + '\n')
+                namespace['stats'][agent] = (reader.health['rows'], reader.health['files_scanned'])
+        extract.__name__ = 'ex_' + name
+        namespace[extract.__name__] = extract
+        return extract
+
+    namespace['stats'] = {}
+    functions = []
+    for agent in registry.known_agents():
+        if ai_clean and not registry.get_agent_meta(agent)['has_ai']:
+            continue
+        name = 'claude' if agent == 'claude-code' else agent.replace('-', '_')
+        functions.append(bind(name, [agent]))
+    bind('devin', ['devin-cli', 'devin-gui'])
+    return functions
+
+
+def _report(path):
+    try:
+        report = json.loads(path.read_text(encoding='utf-8'))
+        return report if isinstance(report, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _zcode_latest_date(path):
+    """只读取 zcode 库里最新一条真实用户消息的日期；文件被迁移/启动触碰不算新对话。"""
+    latest = ''
+    try:
+        with closing(sqlite3.connect(Path(path).as_uri() + '?mode=ro', uri=True)) as db:
+            for ts, raw in db.execute('select time_created, data from message'):
+                try:
+                    data = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(data, dict) or data.get('role') != 'user' or _zcode_synthetic_message(data):
+                    continue
+                created = ts
+                if not created and isinstance(data.get('time'), dict):
+                    created = data['time'].get('created')
+                date = d2s(created)
+                if date > latest:
+                    latest = date
+    except (sqlite3.Error, OSError):
+        return ''
+    return latest
+
+
+def _newest_source_date(agent, files):
+    if agent == 'zcode':
+        dates = [d for d in (_zcode_latest_date(p) for p in files) if d]
+        if dates:
+            return max(dates)
+    return max(d2s(p.stat().st_mtime) for p in files)
 
 
 def freshness_check():
-    """新鲜度对账：某 agent 的会话文件最近还在更新，但提取到的最新原话停在几天前，
-    大概率是新版本换了存法或有目录没适配（antigravity-cli 漏采 181 条的教训）。
-    只警告不拦截；没提取到任何话的 agent 不查（grok 之类本来就无正文）。"""
-    try:
-        import detect_agents as det
-    except Exception:
+    rows, bad = common.read_jsonl(OUT)
+    if not rows:
+        print('新鲜度对账：语料为空。')
         return
     latest = {}
-    try:
-        with open(OUT, encoding='utf-8') as fh:
-            for line in fh:
-                try: o = json.loads(line)
-                except Exception: continue
-                a, d = o.get('agent', ''), o.get('date', '')
-                if a and d and d > latest.get(a, ''):
-                    latest[a] = d
-    except OSError:
-        return
-    warn = 0
-    for a, d in sorted(latest.items()):
-        cfg = det.AGENT_PATTERNS.get(a)
-        if not cfg:
+    for row in rows:
+        agent = registry.norm_agent(row.get('agent'))
+        date = row.get('date')
+        if common.valid_date(date):
+            latest[agent] = max(latest.get(agent, ''), date)
+    health = _report(Path(OUT).with_name('ingest_health.json')).get('user', {})
+    detected = registry.detect_all_agents(H)
+    warnings = []
+    for agent, meta in detected.items():
+        check = health.get(agent, {})
+        files = meta['files']
+        if not files and not check.get('rows') and check.get('status') != 'error' and agent not in latest:
+            continue
+        if (not files or not latest.get(agent) or check.get('status') != 'ok' or not check.get('rows')
+                or check.get('files_scanned') != len(files) or check.get('bad_lines')):
+            warnings.append(agent + ' 存档、体检或语料不完整')
+            continue
+        newest = _newest_source_date(agent, files)
+        if newest and (datetime.date.fromisoformat(newest) - datetime.date.fromisoformat(latest[agent])).days > 3:
+            warnings.append(f'{agent} 存档更新到 {newest}，最新原话停在 {latest[agent]}')
+    if not latest or bad or set(latest) - set(detected):
+        warnings.append('语料中有未知工具、坏行或缺失日期')
+    print('新鲜度对账：' + ('；'.join(warnings) if warnings else '各 agent 的会话文件和提取结果对得上。'))
+
+
+def _merge_key(row):
+    return (registry.norm_agent(row.get('agent')), str(row.get('date') or ''),
+            str(row.get('sid') or ''), str(row.get('msg') or ''))
+
+
+def _merge_corpus(old_rows, new_rows, role):
+    """按 (agent, date, sid, 正文) 去重合并：新记录覆盖同键旧记录，旧库历史保留并补齐 msg_id。"""
+    merged = {}
+    for row in old_rows:
+        if isinstance(row, dict):
+            merged[_merge_key(row)] = row
+    for row in new_rows:
+        merged[_merge_key(row)] = row
+    result = []
+    for row in merged.values():
+        if not row.get('msg_id'):
+            row = dict(row)
+            row['msg_id'] = common.make_msg_id(
+                registry.norm_agent(row.get('agent')), role,
+                str(row.get('date') or ''), str(row.get('sid') or ''),
+                row.get('seq', 0), str(row.get('msg') or ''))
+        result.append(row)
+    return result
+
+
+def ingest(out, home, ai_clean=None, argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--force', action='store_true', help='即使采集异常或数量骤降也替换旧文件')
+    parser.add_argument('--merge', action='store_true',
+                        help='与已有语料按 (agent, date, sid, 正文) 去重合并，保留本机已清缓存的历史记录')
+    args = parser.parse_args(argv)
+    force, merge = args.force, args.merge
+    out = Path(out)
+    side = 'ai' if ai_clean else 'user'
+    old_raw, bad = common.read_jsonl(out)
+    old_rows = [r for r in old_raw if isinstance(r, dict)]
+    previous = Counter(registry.norm_agent(r.get('agent')) for r in old_rows)
+    total = len(old_raw) + bad
+    del old_raw
+    candidates, checks, issues, drop_issues = [], {}, [], []
+    for agent in registry.known_agents():
+        reader = SessionReader(agent, home, ai_clean)
+        check = checks[agent] = reader.health
+        if ai_clean and not registry.get_agent_meta(agent)['has_ai']:
             continue
         try:
-            d_day = datetime.date.fromisoformat(d)
-        except ValueError:
-            continue
-        newest = ''
-        for pat in cfg.get('patterns', []):
-            for fp in glob.glob(os.path.join(H, pat)):
-                try:
-                    mt = datetime.date.fromtimestamp(os.path.getmtime(fp)).isoformat()
-                except OSError:
-                    continue
-                if mt > newest:
-                    newest = mt
-        if not newest or newest <= d:
-            continue
-        try:
-            gap = (datetime.date.fromisoformat(newest) - d_day).days
-        except ValueError:
-            continue
-        if gap > 3:
-            warn += 1
-            print('⚠ 新鲜度对账：%-14s 会话文件最近改到 %s，但提取到的最新原话停在 %s（差 %d 天）'
-                  % (a, newest, d, gap))
-            print('  可能有新的存档位置没适配——先跑 python scripts/detect_agents.py 对比文件数。')
-    if not warn:
-        print('新鲜度对账：各 agent 的会话文件和提取结果对得上。')
+            candidates.extend(reader.rows())
+            if previous[agent] and not check['rows'] and registry.source_exists(agent, home):
+                drop_issues.append(f'{agent} 源目录仍在，消息从 {previous[agent]} 条降到 0 条')
+        except Exception as exc:
+            error = _privacy.redact_text(f'{type(exc).__name__}: {exc}')
+            check.update(status='error', error=error)
+            issues.append(f'{agent} 采集失败：{error}')
+        print('%-14s msgs=%6d files=%d %s' % (agent, check['rows'], check['files_scanned'], check['status']))
+    print(f'TOTAL {side} msgs:', len(candidates))
+    if total >= 20 and len(candidates) * 10 < total * 7:
+        drops = [f'{a} {n}→{checks.get(a, {}).get("rows", 0)}' for a, n in previous.items()
+                 if checks.get(a, {}).get('rows', 0) < n]
+        drop_issues.append(f'总条数从 {total} 降到 {len(candidates)}，下降超过 30%：' + '，'.join(drops))
+    merge_hints = {}
+    if merge:
+        for agent in registry.known_agents():
+            if ai_clean and not registry.get_agent_meta(agent)['has_ai']:
+                continue
+            check = checks[agent]
+            prev, curr = previous.get(agent, 0), check.get('rows', 0)
+            check['previous_rows'] = prev
+            check['merged'] = True
+            hint = ''
+            if prev > 0 and (curr == 0 or curr * 10 < prev * 7):
+                if curr == 0:
+                    hint = f'{agent} 旧库有记录但本次归零（旧库 {prev} 条，本次 0 条），已保留旧记录'
+                else:
+                    hint = f'{agent} 旧库有记录但本次暴跌（旧库 {prev} 条，本次 {curr} 条，下降超过 30%），已合并保留旧记录'
+                merge_hints[agent] = hint
+            check['merge_hint'] = hint
+            check['hint'] = hint
+        to_write = _merge_corpus(old_rows, candidates, 'assistant' if ai_clean else 'user')
+        merged_counts = Counter(registry.norm_agent(r.get('agent')) for r in to_write)
+        for agent, check in checks.items():
+            check['merge_kept'] = merged_counts.get(agent, 0)
+        all_issues = list(issues)
+        for hint in merge_hints.values():
+            print(hint)
+    else:
+        to_write = candidates
+        all_issues = issues + drop_issues
+    health_path = out.with_name('ingest_health.json')
+    report = _report(health_path)
+    report[side] = checks
+    summary = dict(previous=total, rows=len(candidates), issues=all_issues, forced=force)
+    if merge:
+        summary.update(merged=True, merged_rows=len(to_write), merge_hints=merge_hints,
+                       warnings=list(merge_hints.values()))
+    report[side + '_summary'] = summary
+    common.atomic_write_json(health_path, report)
+    for issue in all_issues:
+        print(issue)
+    if all_issues and not force:
+        print('已停止覆盖，保留旧文件。确认接受本次结果后可用 --force。')
+        return 2
+    _privacy.ensure_layers_templates(out.parent, common.SKILL_DIR)
+    common.atomic_write_jsonl(out, to_write)
+    if merge:
+        print(f'已按 --merge 合并 {len(to_write)} 条（本次新提取 {len(candidates)} 条，保留旧库历史）。')
+    return 0
+
+
+ALL = bind_extractors(globals())
+
+
+def main(argv=None):
+    status = ingest(OUT, H, argv=argv)
+    if not status:
+        freshness_check()
+    return status
 
 
 if __name__ == '__main__':
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, 'w', encoding='utf-8') as out:
-        for fn in ALL:
-            try:
-                fn(out)
-            except Exception as e:
-                print(fn.__name__, 'ERR', e)
-    print('===== stats =====')
-    total = 0
-    for a, (n, f) in sorted(stats.items()):
-        print('%-14s msgs=%6d files=%d' % (a, n, f))
-        total += n
-    print('TOTAL user msgs:', total)
-    freshness_check()
+    raise SystemExit(main())

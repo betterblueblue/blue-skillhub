@@ -8,7 +8,11 @@
     python wm.py promise           看说过要做的事
     python wm.py promise add 要做的事 / promise done 关键词 / promise drop 关键词
     python wm.py wb add "事实" --topic 主题 [--agent 工具名] [--kind decision --reason 理由 --revisit 重开条件]  记下一条确认过的事
-    python wm.py wb list           看记下的事
+    python wm.py wb list [--topic 主题] [--kind 类型] [--all]   看生效的记录，--all 显示全部正文
+    python wm.py theme add <id> --name 名称 [--reactivate] / theme list / theme archive <id>
+    python wm.py theme link / exclude / skip / view / compare   归类、查阅和对照主题
+    python wm.py review pack [--theme 主题] [--since YYYY-MM-DD] [--json]   回头查账
+    python wm.py insight list [--all] / insight set <id> confirmed|dismissed|archived [--reply 回应]
     python wm.py corr add "纠正内容" --rule 以后怎么做   记一条确认过的 Agent 纠正
     python wm.py corr list         看纠正记录
 
@@ -19,7 +23,7 @@
     python wm.py progress start / progress done <步骤> [--note 说明] / progress
 
 归属核对（写报告时确认一句话说的是谁/哪件事）：
-    python wm.py ctx <sid> <YYYY-MM-DD> [--n 前后各几条]   打印同会话该日前后的原话
+    python wm.py ctx <msg_id 或 sid> [YYYY-MM-DD] [--agent 工具] [--around 15 | --all]
 
 数据绑定（数据在别处时接上）：
     python wm.py bind <仓库根> / bind --clear
@@ -27,6 +31,10 @@
 设计原则（references/DESIGN.md）：每人自己跑自己的；数据全程在自己电脑上；不写死路径。
 """
 import os, sys, subprocess, json, datetime, re
+import argparse
+from contextlib import ExitStack
+import _common as common
+from _registry import norm_agent
 
 from _common import BASE, BASE_SOURCE, DATA, PRODUCTS, WORDS, topic, read_jsonl, valid_date
 
@@ -82,69 +90,61 @@ def cmd_bind(args):
 
 # ===== 写回（"记住这个"——走命令保证格式，见 writeback-protocol.md 硬门槛）=====
 
-def _wb_rows(path, strict=False):
-    """读全部写回行；strict 时坏行直接拦下（写操作不许碰坏文件）。"""
-    rows = []
-    if os.path.exists(path):
-        for i, line in enumerate(open(path, encoding='utf-8'), 1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except Exception:
-                if strict:
-                    print('写回文件 %s 第 %d 行不是合法 JSON。先手工修复或删掉那行，我不替你静默改账。' % (path, i))
-                    sys.exit(1)
-                print('警告：第 %d 行不是合法 JSON，跳过' % i)
-    return rows
+def _check_supersedes(rows, row):
+    existing = {r.get('id') for r in rows}
+    ids = row.get('supersedes', [])
+    for key in ids if isinstance(ids, list) else [ids]:
+        if key not in existing:
+            raise ValueError(f'--supersedes 指向的 id「{key}」不存在，未写入。先用 wb list 查现存条目的 id。')
 
 
 def cmd_wb(args):
     if not args or args[0] not in ('add', 'list'):
         print('用法：python wm.py wb add "事实内容" --topic 主题 [--ref 依据] [--date 原始日期] [--agent 工具名]')
         print('                          [--kind decision --reason 理由 --revisit 重开条件] [--supersedes 旧id]')
-        print('      python wm.py wb list           # 看已写回的事实（被 supersedes 顶替的旧条不显示）')
+        print('      python wm.py wb list [--topic 主题] [--kind 类型] [--all]  # 只列生效记录，--all 显示全部正文')
         return
     wb_p = os.path.join(DATA, 'user_writebacks.jsonl')
     if args[0] == 'list':
-        rows = _wb_rows(wb_p)
-        if not rows:
+        parser = _Parser(prog='wm.py wb list')
+        parser.add_argument('--topic')
+        parser.add_argument('--kind')
+        parser.add_argument('--all', action='store_true')
+        opts = parser.parse_args(args[1:])
+        alive, replaced, bad = common.read_active_writebacks(DATA)
+        if opts.topic is not None:
+            alive = [r for r in alive if r.get('topic') == opts.topic]
+        if opts.kind is not None:
+            alive = [r for r in alive if r.get('kind', 'fact') == opts.kind]
+        if bad:
+            print('警告：跳过 %d 条损坏的写回记录' % bad)
+        if not alive:
             print('还没有写回记录。')
             return
-        dead = {o.get('supersedes') for o in rows if o.get('supersedes')}
-        alive = [o for o in rows if o.get('id') not in dead]
-        for o in alive[-20:]:
+        for o in alive if opts.all else alive[-20:]:
+            msg = o.get('msg', '')
             print('  %s | %-18s | %s | %s' % (o.get('id', '(无id·不可supersedes)'), o.get('date', '?'),
-                                            o.get('source', o.get('topic', '?')), o.get('msg', '')[:60]))
-        if len(alive) > 20:
-            print('  …（共 %d 条在生效，另有 %d 条已被新条目顶替，显示最近 20 条）' % (len(alive), len(rows) - len(alive)))
+                                            o.get('source', o.get('topic', '?')), msg if opts.all else msg[:60]))
+        if not opts.all and len(alive) > 20:
+            print('  …（共 %d 条在生效，另有 %d 条已被新条目顶替，显示最近 20 条）' % (len(alive), len(replaced)))
         return
     # add：解析 --topic/--ref/--agent/--date/--supersedes 等选项，其余为内容
-    text, topic, ref, agent = [], 'general', '', 'cli'
-    kind, reason, revisit, status, src_date, supersedes = '', '', '', '', '', ''
-    i = 1
-    while i < len(args):
-        if args[i] == '--topic' and i + 1 < len(args):
-            topic = args[i + 1]; i += 2
-        elif args[i] == '--ref' and i + 1 < len(args):
-            ref = args[i + 1]; i += 2
-        elif args[i] == '--agent' and i + 1 < len(args):
-            agent = args[i + 1]; i += 2
-        elif args[i] == '--kind' and i + 1 < len(args):
-            kind = args[i + 1]; i += 2
-        elif args[i] == '--reason' and i + 1 < len(args):
-            reason = args[i + 1]; i += 2
-        elif args[i] == '--revisit' and i + 1 < len(args):
-            revisit = args[i + 1]; i += 2
-        elif args[i] == '--status' and i + 1 < len(args):
-            status = args[i + 1]; i += 2
-        elif args[i] == '--date' and i + 1 < len(args):
-            src_date = args[i + 1]; i += 2
-        elif args[i] == '--supersedes' and i + 1 < len(args):
-            supersedes = args[i + 1]; i += 2
+    text, options, supersedes = [], {}, []
+    tokens = iter(args[1:])
+    for token in tokens:
+        if not token.startswith('--'):
+            text.append(token)
+            continue
+        if token not in ('--topic', '--ref', '--agent', '--kind', '--reason', '--revisit', '--status', '--date', '--supersedes'):
+            raise ValueError(f'未知选项：{token}')
+        value = next(tokens, '')
+        if not value.strip() or value.startswith('--'):
+            raise ValueError(f'{token} 缺少参数值。')
+        if token == '--supersedes':
+            supersedes.append(value)
         else:
-            text.append(args[i]); i += 1
+            options[token[2:]] = value
+    src_date = options.get('date')
     msg = ' '.join(text).strip()
     if not msg:
         print('内容不能为空。用法：python wm.py wb add "事实内容" --topic 主题')
@@ -152,26 +152,16 @@ def cmd_wb(args):
     if src_date and not valid_date(src_date):
         print('原始日期必须是有效的 YYYY-MM-DD。')
         sys.exit(1)
-    os.makedirs(DATA, exist_ok=True)
-    rows = _wb_rows(wb_p, strict=True)  # 写操作前查损：不修复也不吞坏行
-    if supersedes and not any(o.get('id') == supersedes for o in rows):
-        print('--supersedes 指向的 id「%s」不存在，未写入。先用 wb list 查现存条目的 id。' % supersedes)
-        sys.exit(1)
+    common.assert_not_in_skill_dir(wb_p)
     row = {'id': 'wb-' + datetime.datetime.now().strftime('%Y%m%d%H%M%S%f'),
-           'date': src_date or datetime.date.today().isoformat(), 'source': agent,
-           'topic': topic, 'msg': msg, 'ref': ref or '用户当次确认'}
-    if kind:
-        row['kind'] = kind
-    if reason:
-        row['reason'] = reason
-    if revisit:
-        row['revisit_when'] = revisit
-    if status:
-        row['status'] = status
+           'date': src_date or datetime.date.today().isoformat(), 'source': options.get('agent', 'cli'),
+           'topic': options.get('topic', 'general'), 'msg': msg, 'ref': options.get('ref', '用户当次确认')}
+    for key in ('kind', 'reason', 'revisit', 'status'):
+        if key in options:
+            row['revisit_when' if key == 'revisit' else key] = options[key]
     if supersedes:
-        row['supersedes'] = supersedes
-    with open(wb_p, 'a', encoding='utf-8') as f:
-        f.write(json.dumps(row, ensure_ascii=False) + '\n')
+        row['supersedes'] = supersedes[0] if len(supersedes) == 1 else supersedes
+    common.append_jsonl_atomic(wb_p, row, validate=_check_supersedes)
     print('记下了：%s（%s）' % (msg, wb_p))
     if supersedes:
         print('  旧条目 %s 已被它顶替——旧行保留可查，不再生效。' % supersedes)
@@ -211,42 +201,46 @@ def cmd_corr(args):
     if not correction or not rule:
         print('纠正内容和 --rule 不能为空。')
         sys.exit(1)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    if os.path.exists(p):
-        for n, line in enumerate(open(p, encoding='utf-8'), 1):
-            if line.strip():
-                try: json.loads(line)
-                except Exception:
-                    print('纠正记录 %s 第 %d 行不是合法 JSON。先修复，不静默改账。' % (p, n))
-                    sys.exit(1)
+    common.assert_not_in_skill_dir(p)
     row = {'date': datetime.date.today().isoformat(), 'agent': agent,
            'correction': correction, 'rule': rule, 'ref': ref or '用户当次确认'}
-    with open(p, 'a', encoding='utf-8') as f:
-        f.write(json.dumps(row, ensure_ascii=False) + '\n')
+    common.append_jsonl_atomic(p, row)
     print('记下了这条纠正：%s（%s）' % (rule, p))
 
 
 # ===== 欠账本（说要做的事，两层：项目 + 全局）=====
 
-def _load_promises(path, strict=False):
-    out = []
-    if os.path.exists(path):
-        for i, line in enumerate(open(path, encoding='utf-8'), 1):
-            line = line.strip()
-            if not line:
+def _load_promises(path):
+    rows, bad = read_jsonl(path)
+    if bad:
+        print(f'警告：欠账本 {path} 有 {bad} 行不是合法 JSON，已跳过。')
+    return rows
+
+
+def _update_promise(kw, updates, *, only_open):
+    # 两层账本一起查重；按固定顺序锁住，直到唯一命中的记录保存完毕。
+    paths = sorted({os.path.realpath(p) for p in _ledger_paths()}, key=os.path.normcase)
+    hits = []
+    with ExitStack() as locks:
+        for pf in paths:
+            if not os.path.exists(pf):
                 continue
-            try:
-                o = json.loads(line)
-            except Exception:
-                if strict:
-                    # 写操作不许碰损坏的账本——重写整份文件会把坏行永久吞掉
-                    print('账本 %s 第 %d 行不是合法 JSON。先手工修复或删掉那行再操作，我不替你静默改账。' % (path, i))
-                    sys.exit(1)
-                print('警告：欠账本 %s 第 %d 行不是合法 JSON，跳过（查询不受影响）' % (path, i))
-                continue
-            o['_line'] = i
-            out.append(o)
-    return out
+            common.assert_not_in_skill_dir(pf)
+            locks.enter_context(common.file_lock(pf))
+            items = common.read_ledger(pf, fail_fast=True)
+            for item in items:
+                if (not only_open or item.get('status') == 'open') and kw in item.get('text', ''):
+                    hits.append((pf, items, item))
+        if len(hits) != 1:
+            if only_open and not hits:
+                raise ValueError(f'没找到开着的事里含「{kw}」的。')
+            for n, (pf, _, item) in enumerate(hits, 1):
+                print('  %d) [%s] %s 记的（%s）| %s' % (n, _ledger_tag(pf), item.get('date', '?'), pf, item.get('text', '')))
+            raise ValueError(f'关键词「{kw}」命中 {len(hits)} 条，未修改；请使用能唯一定位事项的关键词。')
+        pf, items, hit = hits[0]
+        hit.update(updates)
+        common.atomic_write_jsonl(pf, items)
+        return hit, pf
 
 def _ledger_tag(path):
     """项目账本 = 当前目录 .wordmirror 下的那本；其余（含默认 ~/.wordmirror）都算全局账本。"""
@@ -291,7 +285,10 @@ def cmd_promise(args):
         return
     sub = args[0]
     if sub == 'add':
-        # 解析可选元数据 --agent/--date/--proj/--ref，其余为要做的事
+        use_global = '--global' in args
+        if not use_global and common.is_inside_skill_dir(os.getcwd()):
+            sys.exit('不能在技能目录内记项目账。请切换到真实项目目录或显式加 --global。')
+        args = [arg for arg in args if arg != '--global']
         text_parts, agent, src_date, proj, ref = [], 'cli', '', '', ''
         i = 1
         while i < len(args):
@@ -312,26 +309,15 @@ def cmd_promise(args):
         if src_date and not valid_date(src_date):
             print('原始日期必须是有效的 YYYY-MM-DD。')
             sys.exit(1)
-        pf = _promises_file()
-        os.makedirs(os.path.dirname(pf), exist_ok=True)
-        # 坏行拦截：写操作前确认现有文件每行都合法（写入不修复也不吞坏行），与 wb add 对齐
-        if os.path.exists(pf):
-            for i, line in enumerate(open(pf, encoding='utf-8'), 1):
-                line = line.strip()
-                if line:
-                    try:
-                        json.loads(line)
-                    except Exception:
-                        print('欠账本 %s 第 %d 行不是合法 JSON。先手工修复或删掉那行，我不替你静默改账。' % (pf, i))
-                        sys.exit(1)
+        pf = os.path.join(DATA, 'promises.jsonl') if use_global else _promises_file()
+        common.assert_not_in_skill_dir(pf)
         row = {'date': src_date or datetime.date.today().isoformat(), 'text': text,
                'status': 'open', 'agent': agent}
         if proj:
             row['proj'] = proj
         if ref:
             row['ref'] = ref
-        with open(pf, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(row, ensure_ascii=False) + '\n')
+        common.append_jsonl_atomic(pf, row)
         print('记下了：%s（%s）' % (text, pf))
     elif sub == 'revise':
         kw_parts, updates = [], {}
@@ -351,20 +337,7 @@ def cmd_promise(args):
         if 'date' in updates and not valid_date(updates['date']):
             print('原始日期必须是有效的 YYYY-MM-DD。')
             sys.exit(1)
-        hits = []
-        for pf in _ledger_paths():
-            items = _load_promises(pf, strict=True)
-            for o in items:
-                if kw in o.get('text', ''): hits.append((pf, items, o))
-        if len(hits) != 1:
-            print('关键词命中 %d 条，未修改；请使用能唯一定位事项的关键词。' % len(hits))
-            sys.exit(1)
-        pf, items, hit = hits[0]
-        hit.update(updates)
-        with open(pf, 'w', encoding='utf-8') as f:
-            for o in items:
-                line = dict(o); line.pop('_line', None)
-                f.write(json.dumps(line, ensure_ascii=False) + '\n')
+        hit, pf = _update_promise(kw, updates, only_open=False)
         print('已修正：%s（%s）' % (hit['text'], pf))
         return
     elif sub in ('done', 'drop'):
@@ -382,28 +355,9 @@ def cmd_promise(args):
         if closed_date and not valid_date(closed_date):
             print('收线日期必须是有效的 YYYY-MM-DD。')
             sys.exit(1)
-        # 先扫两层账本，收集全部 open 命中项（先不划，避免静默划错）
-        hits = []  # (pf, items, o)
-        for pf in _ledger_paths():
-            items = _load_promises(pf, strict=True)  # 写操作前严格查损，坏账本宁可停也不吞
-            for o in items:
-                if o.get('status') == 'open' and kw in o.get('text', ''):
-                    hits.append((pf, items, o))
-        if not hits:
-            print('没找到开着的事里含「%s」的。' % kw)
-            sys.exit(1)
-        if len(hits) > 1:
-            print('关键词「%s」命中 %d 条开着的事项——为避免划错，先停手不划。请用更精确的关键词重跑，或按下面清单确认要划哪条：' % (kw, len(hits)))
-            for n, (pf, _, o) in enumerate(hits, 1):
-                print('  %d) [%s] %s 记的（%s）| %s' % (n, _ledger_tag(pf), o.get('date', '?'), pf, o.get('text', '')))
-            sys.exit(1)
-        pf, items, hit = hits[0]
-        hit['status'] = 'closed' if sub == 'done' else 'dropped'
-        hit['closed_date'] = closed_date or datetime.date.today().isoformat()
-        with open(pf, 'w', encoding='utf-8') as f:
-            for o in items:
-                line = dict(o); line.pop('_line', None)
-                f.write(json.dumps(line, ensure_ascii=False) + '\n')
+        updates = dict(status='closed' if sub == 'done' else 'dropped',
+                       closed_date=closed_date or datetime.date.today().isoformat())
+        hit, pf = _update_promise(kw, updates, only_open=True)
         print('划掉了：%s（收线日 %s，%s）' % (hit['text'], hit['closed_date'], pf))
         return
     else:
@@ -453,39 +407,209 @@ def cmd_progress(args):
     print('下一步：%s' % todo[0] if todo else '全部完成')
 
 def cmd_ctx(args):
-    """归属核对：打印同一会话在某日前后的用户原话及同日关联 AI 回复线索。
-    写报告前用它回看双向语境，确认实体归属与纠错关系。"""
-    if len(args) < 2:
-        print('用法：python wm.py ctx <sid> <YYYY-MM-DD> [--n 前后各几条]')
+    parser = argparse.ArgumentParser(prog='wm.py ctx')
+    parser.add_argument('target')
+    parser.add_argument('date', nargs='?')
+    parser.add_argument('--agent', type=norm_agent)
+    parser.add_argument('--around', '--n', type=int, default=15)
+    parser.add_argument('--all', action='store_true')
+    opt = parser.parse_args(args)
+    if opt.around < 0:
+        parser.error('--around 不能为负数')
+
+    sessions = {}
+    hit = None
+    for role, name in [('用户', 'corpus_dedup.jsonl'), ('AI', 'ai_messages.jsonl')]:
+        rows, _ = read_jsonl(os.path.join(DATA, name))
+        for row in rows:
+            agent = norm_agent(row.get('agent'))
+            if opt.agent and agent != opt.agent:
+                continue
+            key = agent, str(row.get('sid', ''))
+            sessions.setdefault(key, []).append((role, row))
+            if row.get('msg_id') == opt.target:
+                hit = key
+    keys = [hit] if hit else [k for k in sessions if k[1] == opt.target]
+    if not keys:
+        keys = [k for k in sessions if k[1].startswith(opt.target)]
+    shown = False
+    for key in keys:
+        items = sessions[key]
+        # 两份语料各自编号，同号时用户在前。旧数据按各自文件里的先后顺序交替展示。
+        numbered = all(str(r.get('seq')).isdigit() for _, r in items)
+        if numbered:
+            items.sort(key=lambda pair: int(pair[1]['seq']))
+        else:
+            from itertools import zip_longest
+            users = [p for p in items if p[0] == '用户']
+            replies = [p for p in items if p[0] == 'AI']
+            items = [p for pair in zip_longest(users, replies) for p in pair if p]
+        turns = []
+        for role, row in items:
+            if not turns or role == '用户':
+                turns.append([])
+            target = row.get('msg_id') == opt.target if hit else not opt.date or row.get('date') == opt.date
+            turns[-1].append((role, row, target))
+        matches = [i for i, turn in enumerate(turns) if any(p[2] for p in turn)]
+        if not matches:
+            continue
+        shown = True
+        print('=== %s | sid=%s ===' % key)
+        if not numbered:
+            print('缺少顺序号，按各文件原始顺序并列，无法确认实际对应关系。')
+        start = 0 if opt.all else max(0, matches[0] - opt.around)
+        stop = len(turns) if opt.all else matches[-1] + opt.around + 1
+        for i, turn in enumerate(turns[start:stop], start + 1):
+            for role, row, target in turn:
+                print('%s 第%d轮 [%s] seq=%s msg_id=%s %s | %s' % (
+                    '→' if target else ' ', i, role, row.get('seq', '-'), row.get('msg_id', '-'),
+                    row.get('date', ''), row.get('msg', '')))
+    if not shown:
+        sys.exit('找不到符合条件的会话或消息：%s' % opt.target)
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, '参数不对，请检查命令：%s\n' % self.format_usage().replace('usage:', '用法：').strip())
+
+
+def _insight(opts):
+    path = os.path.join(DATA, 'profile', 'insights.jsonl')
+    if opts.action == 'list':
+        rows = read_jsonl(path)[0] if opts.all else common.read_active_insights(DATA)
+        if not rows:
+            print('还没有符合条件的发现。')
+        for row in rows:
+            if isinstance(row, dict):
+                print(row.get('id', '?'), row.get('status', '?'), row.get('fact') or row.get('text', ''),
+                      row.get('user_reply') or row.get('reply', ''))
         return
-    sid, date = args[0], args[1]
-    n = 8
-    if '--n' in args:
-        i = args.index('--n')
-        n = int(args[i + 1])
-    all_rows, _ = read_jsonl(os.path.join(DATA, 'corpus_dedup.jsonl'))
-    rows = [o for o in all_rows if str(o.get('sid', '')).startswith(sid)]
-    if not rows:
-        print('没找到 sid 以 %s 开头的会话' % sid)
+    common.assert_not_in_skill_dir(path)
+    with common.file_lock(path):
+        rows = common.read_ledger(path, fail_fast=True)
+        matches = [r for r in rows if r.get('id') == opts.id]
+        if len(matches) != 1 or not opts.id.strip():
+            raise ValueError('找不到这条发现，或编号重复，未修改。')
+        row = matches[0]
+        row['status'] = opts.status
+        legacy = row.pop('reply', None)
+        if opts.reply is not None:
+            row['user_reply'] = opts.reply
+        elif legacy and not row.get('user_reply'):
+            row['user_reply'] = legacy
+        common.atomic_write_jsonl(path, rows)
+    print('已更新发现：' + opts.id)
+
+
+def _show_pack(result, as_json):
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False))
         return
-    idx = next((i for i, o in enumerate(rows) if str(o.get('date', '')).startswith(date)), None)
-    if idx is None:
-        print('这个会话里没有 %s 的消息；共 %d 条，范围 %s ~ %s'
-              % (date, len(rows), rows[0].get('date'), rows[-1].get('date')))
+    if result.get('hint'):
+        print(result['hint'])
+    if result.get('split_date'):
+        print('从这天起算后段：', result['split_date'])
+    if 'reference' in result:
+        for key, label in [('reference', '参照'), ('focus', '本次')]:
+            print(label + '：' + result[key]['theme_id'])
+            _show_pack(result[key], False)
         return
-    print('=== 用户原话（同会话上下文）===')
-    for i in range(max(0, idx - n), min(len(rows), idx + n + 1)):
-        o = rows[i]
-        mark = '→' if str(o.get('date', '')).startswith(date) else ' '
-        print('%s [用户] %s %s | %s' % (mark, o.get('date', ''), o.get('agent', ''),
-                                       (o.get('msg') or '').replace('\n', ' ')[:140]))
-    ai_rows, _ = read_jsonl(os.path.join(DATA, 'ai_messages.jsonl'))
-    rel_ai = [o for o in ai_rows if str(o.get('sid', '')).startswith(sid) and str(o.get('date', '')).startswith(date)]
-    if rel_ai:
-        print('=== 同会话同日 AI 回复线索（无精确轮次顺序，仅供核对）===')
-        for o in rel_ai[:5]:
-            print('  [AI  ] %s %s | %s' % (o.get('date', ''), o.get('agent', ''),
-                                          (o.get('msg') or '').replace('\n', ' ')[:180]))
+    if 'theme' in result:
+        name = result['theme']['name'] + ('（已归档）' if result['theme']['status'] == 'archived' else '')
+        print(name, '排除', result['excluded_count'], '暂不归类', result['skipped_count'])
+    actions = {'link': '归类', 'exclude': '排除', 'skip': '暂不归类'}
+    for link in result.get('theme_links', []):
+        print(link['date'], actions[link['action']], link['target_type'], link['target_id'],
+              link['agent'], ','.join(link['themes']), link['note'])
+    if 'corpus_latest_date' in result:
+        print('最近一次对话：', result['corpus_latest_date'] or '暂无')
+    labels = {'confirmed_msgs': '已确认原话', 'candidate_msgs': '待确认原话', 'writebacks': '已有记录',
+              'open_promises': '未完成', 'closed_promises': '已完成', 'new_records': '新增原话',
+              'decisions_and_checks': '决定和待核实事项', 'facts': '事实',
+              'superseded_writebacks': '已被替换，勿采用', 'dismissed_insights': '已否认，勿采用'}
+    for key, label in labels.items():
+        for row in result.get(key, []):
+            print(label, ' | '.join(str(row[k]) for k in ('date', 'closed_date', 'id', 'msg_id', 'agent', 'proj',
+                  'sid', 'msg', 'text', 'fact', 'link_note', 'reason', 'revisit_when', 'user_reply') if row.get(k)))
+    if 'blocked_history' in result:
+        _show_pack(result['blocked_history'], False)
+
+
+def _records(cmd, args):
+    import _themes as themes
+    parser = _Parser(prog='wm.py ' + cmd)
+    sub = parser.add_subparsers(dest='action', required=True)
+    if cmd == 'insight':
+        sub.add_parser('list').add_argument('--all', action='store_true')
+        update = sub.add_parser('set')
+        update.add_argument('id')
+        update.add_argument('status', choices=['confirmed', 'dismissed', 'archived'])
+        update.add_argument('--reply')
+        return _insight(parser.parse_args(args))
+    project = os.getcwd()
+    if cmd == 'review':
+        pack = sub.add_parser('pack')
+        pack.add_argument('--theme')
+        pack.add_argument('--since')
+        pack.add_argument('--json', action='store_true')
+        opts = parser.parse_args(args)
+        return _show_pack(themes.build_review_pack(DATA, opts.theme, opts.since, project), opts.json)
+    add = sub.add_parser('add')
+    add.add_argument('id')
+    add.add_argument('--name', required=True)
+    add.add_argument('--reactivate', action='store_true')
+    for key in ('boundary', 'keywords', 'dirs'):
+        add.add_argument('--' + key)
+    sub.add_parser('list').add_argument('--all', action='store_true')
+    sub.add_parser('archive').add_argument('id')
+    for action in ('link', 'exclude', 'skip'):
+        operation = sub.add_parser(action)
+        if action != 'skip':
+            operation.add_argument('--theme', required=True)
+        target = operation.add_mutually_exclusive_group(required=True)
+        target.add_argument('--msg')
+        target.add_argument('--sid')
+        operation.add_argument('--agent', default='')
+        operation.add_argument('--note' if action == 'link' else '--reason', dest='note', default='')
+    view = sub.add_parser('view')
+    view.add_argument('--limit', type=int)
+    compare = sub.add_parser('compare')
+    choice = compare.add_mutually_exclusive_group()
+    choice.add_argument('--with', dest='ref')
+    choice.add_argument('--split')
+    for p in (view, compare):
+        p.add_argument('id')
+        p.add_argument('--from', dest='start')
+        p.add_argument('--to', dest='end')
+        p.add_argument('--json', action='store_true')
+    opts = parser.parse_args(args)
+    if opts.action == 'list':
+        rows = [r for r in themes.load_themes(DATA, True) if opts.all or r['status'] == 'active']
+        if not rows:
+            print('还没有符合条件的主题。')
+        for row in rows:
+            print(row['id'], row['name'], row['boundary'], '已归档' if row['status'] == 'archived' else '')
+    elif opts.action == 'add':
+        row = themes.upsert_theme(DATA, opts.id, opts.name, opts.boundary, opts.keywords, opts.dirs, opts.reactivate)
+        print('已保存主题：', row['id'], row['name'])
+    elif opts.action == 'archive':
+        print('已归档：', themes.archive_theme(DATA, opts.id)['name'])
+    elif opts.action in ('link', 'exclude', 'skip'):
+        kind = 'msg' if opts.msg is not None else 'sid'
+        row = themes.append_theme_link(DATA, opts.action, kind, getattr(opts, kind),
+                                       getattr(opts, 'theme', None), opts.agent, opts.note)
+        print('已记下归类选择：', row['id'])
+    elif opts.action == 'view':
+        if opts.limit is not None and opts.limit < 1:
+            raise ValueError('显示条数至少为 1。')
+        result = themes.collect_theme_view(DATA, opts.id, opts.start, opts.end, project)
+        if opts.limit:
+            for field in ('confirmed_msgs', 'candidate_msgs'):
+                result[field] = result[field][-opts.limit:]
+        _show_pack(result, opts.json)
+    else:
+        result = themes.build_compare_view(DATA, opts.id, opts.ref, opts.split, opts.start, opts.end, project)
+        _show_pack(result, opts.json)
 
 
 def main():
@@ -493,7 +617,9 @@ def main():
         print(__doc__)
         return
     cmd = sys.argv[1]
-    if cmd == 'ctx':
+    if cmd in ('theme', 'review', 'insight'):
+        _records(cmd, sys.argv[2:])
+    elif cmd == 'ctx':
         cmd_ctx(sys.argv[2:])
     elif cmd == 'promise':
         cmd_promise(sys.argv[2:])
@@ -512,4 +638,7 @@ def main():
         print(__doc__)
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (ValueError, OSError) as exc:
+        sys.exit(str(exc))

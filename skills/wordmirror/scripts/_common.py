@@ -5,6 +5,165 @@ import datetime
 import json
 import os
 import re
+import hashlib
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+
+SKILL_DIR = Path(__file__).resolve().parents[1]
+
+
+def make_msg_id(agent, role, date, sid, seq, msg):
+    prefix = 'a_' if role in ('assistant', 'ai', 'a') else 'u_'
+    key = json.dumps([agent, prefix, date, sid, seq, msg], ensure_ascii=False, separators=(',', ':'))
+    return prefix + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
+
+
+@contextmanager
+def _atomic_file(path):
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=target.parent, delete=False)
+    try:
+        with tmp:
+            yield tmp
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, target)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def atomic_write_jsonl(path, rows):
+    with _atomic_file(path) as stream:
+        for row in rows:
+            stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+
+
+def atomic_write_json(path, obj):
+    with _atomic_file(path) as stream:
+        json.dump(obj, stream, ensure_ascii=False, indent=2)
+
+
+def is_inside_skill_dir(cwd, skill_dir=None):
+    root = Path(skill_dir or SKILL_DIR).resolve()
+    path = Path(cwd).resolve()
+    return path == root or root in path.parents
+
+
+def assert_not_in_skill_dir(path, label='数据文件'):
+    path = Path(path)
+    if is_inside_skill_dir(path) or is_inside_skill_dir(path.parent):
+        raise ValueError(f'不能把个人记录写进技能目录（{label}：{path}），请先设置数据目录。')
+
+
+@contextmanager
+def file_lock(path, timeout=5.0):
+    path = Path(path)
+    assert_not_in_skill_dir(path)
+    lock = path.with_name(path.name + '.lock')
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'等待账本锁超时：{lock}，请确认是否还有其他写入操作。') from None
+            time.sleep(0.05)
+    try:
+        os.close(fd)
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def ledger_error(path, bad, detail):
+    return ValueError(f'{path} {detail}（坏行数：{bad}）。账本不完整，无法保证排除旧事实，请先修复。')
+
+
+def read_ledger(path, *, validate=None, fail_fast=False, strict=True):
+    """账本每行必须是 UTF-8 JSON 对象。查询报告坏行总数，写入时遇错即停。"""
+    path = Path(path)
+    rows, bad, first = [], 0, ''
+    if not path.exists():
+        return rows
+    with path.open('rb') as stream:
+        for n, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line.decode('utf-8'))
+                if not isinstance(row, dict):
+                    raise ValueError('不是 JSON 对象')
+                if validate:
+                    validate(row)
+            except ValueError as exc:
+                bad += 1
+                first = first or f'第{n}行有误：{exc}'
+                if fail_fast:
+                    raise ledger_error(path, bad, first + '，不是合法 JSON 记录') from exc
+                continue
+            rows.append(row)
+    if bad and strict:
+        raise ledger_error(path, bad, first)
+    return rows
+
+
+def append_jsonl_atomic(path, row, *, validate=None):
+    assert_not_in_skill_dir(path)
+    with file_lock(path):
+        rows = read_ledger(path, fail_fast=True)
+        if validate:
+            validate(rows, row)
+        rows.append(row)
+        atomic_write_jsonl(path, rows)
+
+
+def active_writebacks(records):
+    replaced = set()
+    for row in records:
+        ids = row.get('supersedes')
+        for value in ids if isinstance(ids, list) else [ids]:
+            if isinstance(value, str) and value:
+                replaced.add(value)
+    active = [r for r in records if r.get('id') not in replaced]
+    return active, replaced
+
+
+def read_active_writebacks(data_dir):
+    rows, bad = read_jsonl(Path(data_dir) / 'user_writebacks.jsonl')
+    records = [r for r in rows if isinstance(r, dict) and isinstance(r.get('id', ''), str)]
+    active, replaced = active_writebacks(records)
+    return active, replaced, bad + len(rows) - len(records)
+
+
+def read_all_promises(data_dir, project_dir=None, include_closed=False, *, strict=False):
+    sources = [('global', Path(data_dir))]
+    if project_dir and not is_inside_skill_dir(project_dir):
+        sources.append(('project', Path(project_dir) / '.wordmirror'))
+    result = []
+    for scope, folder in sources:
+        path = folder / 'promises.jsonl'
+        rows = read_ledger(path) if strict else read_jsonl(path)[0]
+        for row in rows:
+            if isinstance(row, dict) and (include_closed or row.get('status') == 'open'):
+                result.append(dict(row, _scope=scope))
+    return result
+
+
+def read_active_insights(data_dir, include_statuses=('active', 'confirmed')):
+    rows, _ = read_jsonl(Path(data_dir) / 'profile/insights.jsonl')
+    allowed = set(include_statuses) - {'dismissed', 'archived'}
+    return [row for row in rows if isinstance(row, dict) and row.get('status') in allowed]
+
+
+def read_dismissed_insights(data_dir):
+    rows, _ = read_jsonl(Path(data_dir) / 'profile/insights.jsonl')
+    return [r for r in rows if isinstance(r, dict) and r.get('status') == 'dismissed']
 
 
 def _find_base():
@@ -120,10 +279,92 @@ def is_filler(msg):
     return not _FILLER_TOKENS.sub('', m)
 
 
+_USER_REQ_INNER_RE = re.compile(r'<user_request>\s*(.*?)\s*</user_request>', re.S)
+_T3_INSTR_SHELL_RE = re.compile(r'^\s*(?:<USER_REQUEST>\s*)?<t3_code_instructions', re.I)
+_T3_AGENT_NOTICE_RE = re.compile(
+    r'^\s*\[T3 Code:\s*the agent in T3 thread.*?sent this message,\s*not the user\.\]',
+    re.I | re.S)
+_TRUNCATED_RE = re.compile(r'<truncated[^>]*>\s*', re.I)
+_SYSTEM_SHELL_TAG_RE = re.compile(
+    r'^\s*<(?:subagent_notification|subagent_report|task_notification|system-reminder|'
+    r'in-app-browser-context|codex_internal_context|environment_context|turn_aborted|'
+    r'local-command-caveat|command-name|runtime_info|workspace_folders|'
+    r'ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)', re.I)
+_DISPATCH_PREFIX_RE = re.compile(r'^Delegated task(?:\s+(?:node|notification))?\s*:', re.I)
+_CONTINUATION_PREFIX = 'This session is being continued from a previous conversation that ran out of context.'
+
+
+def _truncated_tail(m):
+    """T3 Code 截断长消息时会在壳里留下 <truncated N bytes>；取出后面仍保留的用户正文。"""
+    hits = list(_TRUNCATED_RE.finditer(m or ''))
+    if not hits:
+        return ''
+    tail = m[hits[-1].end():]
+    tail = re.split(r'</user_request>|</USER_REQUEST>|<runtime_info|<workspace_folders|'
+                    r'<ADDITIONAL_METADATA|<USER_SETTINGS_CHANGE', tail, maxsplit=1, flags=re.I)[0]
+    tail = re.sub(r'</?(?:user_request|t3_code_instructions)\s*>', ' ', tail, flags=re.I)
+    return tail.strip()
+
+
+def unwrap_user_message(msg):
+    """剥掉 T3 Code / Antigravity 的外层系统壳，返回真正的用户文本；纯壳返回空串。"""
+    m = strip_invisible(msg)
+    if not m:
+        return ''
+    um = _USER_REQ_INNER_RE.search(m)
+    if um and um.group(1).strip():
+        return um.group(1).strip()
+    if m.startswith('<USER_REQUEST>'):
+        m = m[len('<USER_REQUEST>'):].strip()
+        if '</USER_REQUEST>' in m:
+            m = m.split('</USER_REQUEST>', 1)[0].strip()
+    if _T3_INSTR_SHELL_RE.match(m):
+        stripped = re.sub(r'<t3_code_instructions>.*?</t3_code_instructions>', ' ', m, flags=re.S | re.I).strip()
+        if stripped != m:
+            stripped = re.split(r'<runtime_info|<workspace_folders|<ADDITIONAL_METADATA', stripped, maxsplit=1, flags=re.I)[0]
+            stripped = re.sub(r'</?(?:user_request|USER_REQUEST|t3_code_instructions)\s*>', ' ', stripped, flags=re.I).strip()
+            if stripped:
+                return stripped
+        tail = _truncated_tail(m) if '<truncated' in m else ''
+        if tail:
+            return tail
+        return ''
+    if '<truncated' in m and '</user_request>' in m:
+        tail = _truncated_tail(m)
+        if tail:
+            return tail
+    return m
+
+
+def is_agent_dispatch(msg):
+    """高精度识别代理间自动派单/委托任务通知/系统注入壳，不误伤用户正常提问。
+    包裹了真实 <user_request> 的用户消息不算派单。"""
+    m = strip_invisible(msg)
+    if not m:
+        return False
+    shell = bool(_T3_INSTR_SHELL_RE.match(m))
+    inner = unwrap_user_message(m).strip()
+    if not inner:
+        return shell or bool(_SYSTEM_SHELL_TAG_RE.match(m))
+    if _T3_AGENT_NOTICE_RE.match(inner):
+        return True
+    if _DISPATCH_PREFIX_RE.match(inner):
+        return True
+    if inner.startswith(_CONTINUATION_PREFIX):
+        return True
+    if _SYSTEM_SHELL_TAG_RE.match(inner):
+        residual = re.sub(r'<([\w-]+)(?:\s[^>]*)?>.*?</\1>', ' ', inner, flags=re.S)
+        residual = re.sub(r'<[^>]+>', ' ', residual).strip()
+        return not residual
+    return False
+
+
 def is_paste_or_code(msg):
     """判断一条消息是否主要是粘贴的代码、报错栈、占位符、系统转派或配置块，而非用户自然口语。"""
     m = strip_invisible(msg)
     if not m:
+        return True
+    if is_agent_dispatch(m):
         return True
     if _INTERNAL_ID_RE.search(m):
         return True
@@ -182,13 +423,12 @@ def read_jsonl(path):
     rows, skipped = [], 0
     if not os.path.exists(path):
         return rows, skipped
-    with open(path, encoding='utf-8', errors='replace') as _fh:
+    with open(path, 'rb') as _fh:
         for line in _fh:
-            line = line.strip()
-            if not line:
+            if not line.strip():
                 continue
             try:
-                rows.append(json.loads(line))
+                rows.append(json.loads(line.decode('utf-8')))
             except Exception:
                 skipped += 1
     return rows, skipped

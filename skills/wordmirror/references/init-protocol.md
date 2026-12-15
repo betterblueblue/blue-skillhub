@@ -15,10 +15,12 @@
 
 ### 第 1 步 · 探测与提取矿脉（脚本管道）
 
-按 `references/ingest-protocol.md` 顺序跑完 7 个数据脚本（`detect` → `extract_all` → `extract_ai` → `dedup` → `build_session_cards` → `compute_stats` → `distill_materials` + `distill_insights`）。
+按 `references/ingest-protocol.md` 顺序跑完 8 个数据脚本（`detect` → `extract_all` → `extract_ai` → `dedup` → `build_session_cards` → `compute_stats` → `distill_materials` + `distill_insights`）。
 
 - 依赖先静默探测再问：例如 `dsh` 先跑 `python -c "import zstandard"`，真没装才问用户一次要不要装；向量搜索引先跑 `python scripts/vecsearch.py status`，真没建才问。
 - 如果本机一个 AI 存档都探测不到，诚实告诉用户“目前找不到本地 AI 对话存档，正常用一段时间 AI 再来”，直接结束。
+- 首次成功提取会自动按 `assets/layers/` 补全 `data/layers/` 下的 `public.md` 和 `redact_list.json` 空白模板（已有文件不覆盖）。
+- 采集若出现某工具报错、条数从有到 0 或总条数较上次暴跌超过 30%，提取脚本会报错退出并保护旧语料文件不覆盖；先看输出里的异常原因，确认接受本次结果后才加 `--force` 重跑。
 
 ### 第 2 步 · Stage 1：建《证据底稿》并严格核真
 

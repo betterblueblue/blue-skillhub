@@ -17,8 +17,8 @@
 | 步 | 命令 | 做什么 | 核心产物（`data/`） |
 |---|---|---|---|
 | 1 | `python scripts/detect_agents.py` | 探测本机各 AI 存档 | 探测报告（找到哪些、跳过哪些） |
-| 2 | `python scripts/extract_all.py` | 提取用户原话 + 新鲜度对账 | `corpus_all.jsonl` |
-| 3 | `python scripts/extract_ai.py` | 提取 AI 回复正文 | `ai_messages.jsonl` |
+| 2 | `python scripts/extract_all.py [--merge]` | 提取用户原话 + 新鲜度对账（清理过旧工具缓存时加 `--merge` 保留旧库历史） | `corpus_all.jsonl` |
+| 3 | `python scripts/extract_ai.py [--merge]` | 提取 AI 回复正文（同上，支持 `--merge` 无损合并历史） | `ai_messages.jsonl` |
 | 4 | `python scripts/dedup.py` | 同日同文去重（保留跨日日期） | `corpus_dedup.jsonl` |
 | 5 | `python scripts/build_session_cards.py` | 聚合成高信噪比会话卡 | `sessions.jsonl` |
 | 6 | `python scripts/compute_stats.py` | 算个人表达指纹、月度热力与工具画像 | `stats_fingerprint.json` / `stats_agents.json` / `stats_wordfreq.json` / `stalled_topics.json` |
@@ -33,6 +33,7 @@
 
 ## 注意事项
 
-1. 每步观察输出条数：若语料条数较上次暴跌超过 30%，先查提取器是否需要适配，不要继续覆盖报告。
-2. DeepSeek Harness（`dsh`）提取依赖 `zstandard`：先静默跑 `python -c "import zstandard"`，缺失时才提示用户一次 `pip install zstandard`。
-3. 如用户建过本机语义索引（`data/chroma_index/` 存在），更新语料后可提醒跑 `python scripts/wm.py vec build --update` 补齐新话。
+1. 每步观察输出条数与 `data/ingest_health.json`：若默认全量提取较上次暴跌超过 30%，脚本会自动停止覆盖并退出 2；若只是清理过旧工具本机缓存、希望保留历史，可改用 `--merge` 无损增量合并。
+2. 涉及大批量采集排查、存档格式核对与多工具语料翻查时，优先使用高性价比长上下文模型（如 DeepSeek 类模型）执行，不必调用高成本旗舰模型。
+3. DeepSeek Harness（`dsh`）与新版 Codex `.jsonl.zst` 压缩存档提取依赖 `zstandard`：先静默跑 `python -c "import zstandard"`，缺失时才提示用户一次 `pip install zstandard`。
+4. 如用户建过本机语义索引（`data/chroma_index/` 存在），更新语料后可提醒跑 `python scripts/wm.py vec build --update` 补齐新话。

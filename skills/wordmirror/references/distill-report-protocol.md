@@ -16,7 +16,7 @@
    - **立刻过门禁**：`python scripts/check_quotes.py --strict data/profile/evidence_brief.md`。底稿中每句引文与日期 100% 真实可查，才进入 Stage 2。
 2. **Stage 2 · 分两批精写（严格防重叠）**
    - **批次 A（骨架与叙事）**：`portrait.md`、`habits.md`、`lines.md`、`timeline.md`。
-   - **批次 B（镜面与剧本）**：`noticed.md`、`ai-eyes.md`、`note.md`、`insights.jsonl`、`promises.jsonl`（如需补录）、以及沉浸页定制剧本 **`eyes_script.json`**。
+   - **批次 B（镜面与剧本）**：`noticed.md`、`ai-eyes.md`、`note.md`、`insights.jsonl`、`data/promises.jsonl`（如需补录）、以及沉浸页定制剧本 **`eyes_script.json`**。
 3. **Stage 3 · 毒舌审稿（Critic Pass）+ 渲染与严格自检**
    - 切换成挑剔编辑视角，逐条执行文末的「五刀审稿」并修订。
    - 运行 `python scripts/render.py all` 与 `python scripts/self_check.py --strict`，确认零失败后向用户交付并念出要点纠错。
@@ -48,13 +48,13 @@
 
 每一节只回答自己独家的问题；**同一句原话原则上不在超过两个板块中当主角**。
 
-| 文件（`data/profile/`） | 对应板块 | 独家职责 | 不许写什么（防撞车） |
+| 文件（默认在 `data/profile/` 下） | 对应板块 | 独家职责 | 不许写什么（防撞车） |
 |---|---|---|---|
 | `note.md` | 首页短笺 | 这期最值得停下来想的**唯一一件事**（点题 + 2–3 条原话 + 开放问句） | 不塞三件事、不写成全报告摘要 |
 | `portrait.md` | 01 你是谁 | **人（横向）**：一句话精准素描 + 基本事实 + 干活的脾气与红线 + 给 AI 的合作速览 | 不写和 02/06 重叠的项目流水表 |
 | `habits.md` | 协作规范 | 给未来 AI 看的合作说明书（怎么说话、别做什么、个人表达指纹、搭伙节奏） | 不抄通用词典解释，词频取 `stats_fingerprint.json` |
 | `lines.md` | 02 那几条线 | **事（纵向）**：4–6 条核心主线的起、拐、停与末尾 `现在的问题是：…` | 不拿文件夹名凑线、不把没下文写成放弃 |
-| `promises.jsonl` | 03 说话算数 | **诺（账本）**：走 `wm.py promise` 记下的明确个人承诺与去向 | 不塞代码微指令或“我在想要不要” |
+| `data/promises.jsonl` | 03 说话算数 | **诺（账本）**：走 `wm.py promise` 记下的明确个人承诺与去向 | 不塞代码微指令或“我在想要不要” |
 | `noticed.md` | 04 上半 | **镜（新发现）**：本期挖出的有据事实反差、注意力落差与跨项目重复模式（每条 ≥2 条带日期原话） | 不写心理诊断；不复读已在 `insights.jsonl` 挂着的条目 |
 | `insights.jsonl` | 04 下半 | **镜（跨期账）**：需要跨更新周期跟踪状态的硬落差（`active / confirmed / dismissed / archived`） | 不与 `noticed.md` 同期重复；每次更新必复核旧账 |
 | `ai-eyes.md` | 05 AI 眼里的你 | **棱镜**：一工具一卡（≤12 字温情称呼）+ 换工具反差 + AI 观察 + **AI 看错过你的纠错实证** | 不合并工具卡、不堆枯燥统计表 |

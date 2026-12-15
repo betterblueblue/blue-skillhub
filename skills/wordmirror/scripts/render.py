@@ -20,6 +20,8 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as common
+import _privacy
+import _registry
 import wm  # 复用数据定位：wm.DATA / wm.PRODUCTS
 
 valid_date = common.valid_date
@@ -206,6 +208,11 @@ def load_insights():
     p = os.path.join(wm.DATA, 'profile', 'insights.jsonl')
     rows, _ = common.read_jsonl(p)
     return rows
+
+
+def load_visible_insights():
+    """只取值得展示的发现：active 与 confirmed；用户否认的 dismissed 和 archived 不进网页。"""
+    return common.read_active_insights(wm.DATA)
 
 
 INSIGHT_TYPE = {
@@ -475,8 +482,8 @@ def _unified_stats():
     n_open = sum(1 for o in promises if o.get('status') == 'open')
     n_done = sum(1 for o in promises if o.get('status') == 'closed')
 
-    ins = [o for o in load_insights() if o.get('status') in ('active', None, '')]
-    # 04 页总发现数：兼顾 noticed.md 的点题条数和 insights.jsonl 挂着条数
+    ins = load_visible_insights()
+    # 04 页总发现数：兼顾 noticed.md 的点题条数和 insights.jsonl 里仍有效的条数
     n_noticed = 0
     np_ = os.path.join(wm.DATA, 'profile', 'noticed.md')
     if os.path.exists(np_):
@@ -563,7 +570,12 @@ def _story_data():
         q = highlights.get(ds) or _day_quote(ms)
         days.append([len(ms), q])
         d += datetime.timedelta(days=1)
-    return {'start': min(by), 'days': days, 'chapters': _story_chapters()}
+    data = {'start': min(by), 'days': days, 'chapters': _story_chapters()}
+    if not highlights:
+        data['day_sampling_note'] = '脚本抽样（未经人工精选）'
+    elif any(not highlights.get(ds) for ds in by):
+        data['day_sampling_note'] = '部分日期为脚本抽样（未经人工精选）'
+    return data
 
 
 def _story_hero(stat_band):
@@ -633,23 +645,23 @@ def build_unified():
 
 
 def build_insights():
-    """04 你没看见的：上半深度发现（noticed.md）+ 下半跨期跟踪反差账（insights.jsonl，避免与上半重复）。"""
+    """04 你没看见的：上半深度发现（noticed.md）+ 下半跨期跟踪反差账（只展示 active/confirmed）。"""
     sid, eyebrow, title, sub = SECTIONS[3]
-    ins = load_insights()
+    ins = load_visible_insights()
     body = ['<h3>这期读出来的</h3>']
     np = os.path.join(wm.DATA, 'profile', 'noticed.md')
     if os.path.exists(np):
         body.append(render_markdown(open(np, encoding='utf-8', errors='replace').read()))
     else:
         body.append('<div class="band"><p>这期没有找到有原话撑得住的新发现，就先空着，不凑数。</p></div>')
-    active = [o for o in ins if o.get('status') in ('active', None, '')]
+    active = [o for o in ins if o.get('status') == 'active']
     if active:
         body.append('<h3>跨期挂着的反差账</h3>')
         body.append('<div class="insight-grid">' + ''.join(insight_card(o) for o in active) + '</div>')
-    rest = [o for o in ins if o not in active]
-    if rest:
-        body.append('<h3>已经复核或看过的</h3>')
-        body.append('<div class="insight-grid">' + ''.join(insight_card(o) for o in rest) + '</div>')
+    confirmed = [o for o in ins if o.get('status') == 'confirmed']
+    if confirmed:
+        body.append('<h3>你认了的</h3>')
+        body.append('<div class="insight-grid">' + ''.join(insight_card(o) for o in confirmed) + '</div>')
     return section(sid, eyebrow, title, sub, '\n'.join(body))
 
 
@@ -669,15 +681,11 @@ AGENT_NAMES = {
     'devin-cli': 'Devin CLI',
     'devin-gui': 'Devin GUI',
 }
-
-# 展示名/简称 → 内部 agent id 反向映射，避免带空格名称（如 DeepSeek Harness / Claude Code）在标题解析时被拆碎
-_AGENT_ALIAS_TO_ID = {}
-for _aid, _adisp in AGENT_NAMES.items():
-    _AGENT_ALIAS_TO_ID[_aid.lower()] = _aid
-    _AGENT_ALIAS_TO_ID[re.sub(r'[\s\-_]+', '', _aid.lower())] = _aid
-    _AGENT_ALIAS_TO_ID[_adisp.lower()] = _aid
-    _AGENT_ALIAS_TO_ID[re.sub(r'[\s\-_]+', '', _adisp.lower())] = _aid
-_AGENT_ALIAS_TO_ID.update({'claude': 'claude-code', 'deepseek': 'dsh', 'devin': 'devin-cli'})
+# 工具清单以 Wave 1 的 _registry 为准，显示名只补它没覆盖到的工具，避免两处维护漂移
+for _aid in _registry.known_agents():
+    AGENT_NAMES.setdefault(_aid, _aid)
+# 仅保留显示名简称这类不在 _registry 别名表里的补充映射
+_DISPLAY_ALIASES = {'claude': 'claude-code', 'deepseek': 'dsh', 'devin': 'devin-cli'}
 
 
 def _resolve_agent_id(raw_name):
@@ -685,8 +693,16 @@ def _resolve_agent_id(raw_name):
     s = (raw_name or '').strip().lower()
     if not s:
         return ''
+    norm = _registry.norm_agent(s)
+    if _registry.get_agent_meta(norm):
+        return norm
     compact = re.sub(r'[\s\-_]+', '', s)
-    return _AGENT_ALIAS_TO_ID.get(s) or _AGENT_ALIAS_TO_ID.get(compact) or s
+    if compact in _DISPLAY_ALIASES:
+        return _DISPLAY_ALIASES[compact]
+    for aid, disp in AGENT_NAMES.items():
+        if compact == re.sub(r'[\s\-_]+', '', aid.lower()) or compact == re.sub(r'[\s\-_]+', '', disp.lower()):
+            return aid
+    return s
 
 AGENT_LOGO_FILES = {
     'claude-code': 'claude-code.svg',
@@ -1064,6 +1080,83 @@ _ASK = re.compile(r'^(帮我|帮忙|先|跑|提交|推送|改|看看|看下|检�
 _INTERNAL = re.compile(r'\bC[01]\d\b')
 
 
+def _phrase_stats_for(candidates, rows):
+    """按候选短语在语料里的真实出现情况统计次数、跨天数和跨会话数，供隐私门槛判定。"""
+    wanted = [p['text'] for p in candidates if isinstance(p, dict) and isinstance(p.get('text'), str)]
+    stats = {p: {'phrase': p, 'count': 0, 'days': set(), 'sessions': set()} for p in wanted}
+    for o in rows:
+        text = common.strip_invisible(o.get('msg', ''))
+        if not text:
+            continue
+        for p in wanted:
+            if p not in text:
+                continue
+            st = stats[p]
+            st['count'] += text.count(p)
+            if o.get('date'):
+                st['days'].add(o['date'])
+            st['sessions'].add((o.get('agent', ''), o.get('sid') or o.get('date', '')))
+    return [dict(st, days={d for d in st['days'] if d}) for st in stats.values()]
+
+
+def _safe_phrase_candidates(candidates, rows, redact_list):
+    """只保留跨够次数/会话/天数且不命中脱敏词表的短语，避免单次私密短句进入页面数据。"""
+    if not candidates:
+        return []
+    stats = _phrase_stats_for(candidates, rows)
+    safe = set(_privacy.filter_safe_phrases(stats, redact_list, min_count=3, min_sessions=2, min_days=2))
+    return [p for p in candidates if p.get('text') in safe
+            and not _privacy.scan_privacy(p.get('text', ''), redact_list)]
+
+
+def _unsafe_short_texts(rows, redact_list):
+    """找出不满足跨天/跨会话门槛或命中脱敏词的短句，自动抽样展示时一律避开。"""
+    stats = {}
+    for o in rows:
+        m = common.strip_invisible(o.get('msg', ''))
+        if not (2 <= len(m) <= 12) or m.startswith(('/', '<', '[')) or _INTERNAL.search(m):
+            continue
+        st = stats.setdefault(m, {'phrase': m, 'count': 0, 'days': set(), 'sessions': set()})
+        st['count'] += 1
+        st['days'].add(o.get('date', ''))
+        st['sessions'].add((o.get('agent', ''), o.get('sid') or o.get('date', '')))
+    safe = set(_privacy.filter_safe_phrases(list(stats.values()), redact_list,
+                                           min_count=3, min_sessions=2, min_days=2))
+    return {p for p in stats if p not in safe}
+
+
+def _is_sensitive_text(text, redact_list):
+    return bool(_privacy.scan_privacy(text or '', redact_list))
+
+
+def _sanitize_group_chat(group_chat, redact_list):
+    """群聊会导出成长图：剧本台词命中脱敏词表的先替换成 [已脱敏] 再进页面。"""
+    safe_rows = []
+    for item in group_chat or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        for key in ('text', 'fact'):
+            if isinstance(row.get(key), str):
+                row[key] = _privacy.redact_text(row[key], redact_list)
+        safe_rows.append(row)
+    return safe_rows
+
+
+_REDACT_SKIP_KEYS = {'logo', 'today', 'span', 'id', 'agent', 'kind', 'status', 'zone', 'a', 'd', 'auto_sampled'}
+
+
+def _redact_eyes_value(value, redact_list, key=None):
+    """页面所有展示文字统一过一遍脱敏词表，图片 base64/日期/工具标识这些固定字段跳过。"""
+    if isinstance(value, dict):
+        return {k: _redact_eyes_value(v, redact_list, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_eyes_value(v, redact_list, key) for v in value]
+    if isinstance(value, str) and key not in _REDACT_SKIP_KEYS:
+        return _privacy.redact_text(value, redact_list)
+    return value
+
+
 def _eyes_phrases(rows, n=12, keep_filler=False):
     """口头禅：keep_filler=False 时优先融合 stats_fingerprint.json 的个人高频表达（不再漏掉长句口头禅）。"""
     if not keep_filler:
@@ -1091,18 +1184,23 @@ def _eyes_phrases(rows, n=12, keep_filler=False):
     return [{'text': k, 'n': len(v), 'first': min(v), 'last': max(v)} for k, v in top]
 
 
-def _eyes_hands(rows, n=14):
+def _eyes_hands(rows, n=14, blocked=None, redact_list=None):
+    blocked = blocked or set()
     c = collections.Counter(o['msg'] for o in rows
-                            if 3 <= len(o['msg']) <= 18 and _ASK.match(o['msg'])
-                            and common.is_clean_utterance(o['msg']))
+                            if o['msg'] not in blocked and 3 <= len(o['msg']) <= 18 and _ASK.match(o['msg'])
+                            and common.is_clean_utterance(o['msg'])
+                            and not _is_sensitive_text(o['msg'], redact_list))
     return [{'text': t, 'n': k} for t, k in c.most_common(n)]
 
 
-def _eyes_typical(items, median, k=3):
+def _eyes_typical(items, median, k=3, blocked=None, redact_list=None):
     """兜底聊天窗气泡：过滤纯口水与代码粘贴，优先选带个人语气/观点的自然原话而非盲按字符中位数。"""
+    blocked = blocked or set()
     pool = []
     for o in items:
         m = common.strip_invisible(o['msg'])
+        if m in blocked or _is_sensitive_text(m, redact_list):
+            continue
         if 6 <= len(m) <= 72 and '\n' not in m and common.is_clean_utterance(m):
             sc = 0.0
             if _DAY_SIGNAL_RE.search(m):
@@ -1116,26 +1214,37 @@ def _eyes_typical(items, median, k=3):
     pool.sort(key=lambda x: (-x[0], x[1]['date']))
     out, seen = [], set()
     for _, o in pool:
-        m = common.strip_invisible(o['msg'])
+        m = _privacy.redact_text(common.strip_invisible(o['msg']), redact_list) if redact_list is not None else common.strip_invisible(o['msg'])
         if m not in seen:
             seen.add(m)
             out.append({'t': m, 'd': o['date']})
         if len(out) == k:
             break
     if not out:
-        for o in items[:k]:
-            out.append({'t': common.strip_invisible(o['msg'])[:60], 'd': o['date']})
+        for o in items:
+            m = common.strip_invisible(o['msg'])
+            if m in blocked or _is_sensitive_text(m, redact_list):
+                continue
+            out.append({'t': m[:60], 'd': o['date']})
+            if len(out) == k:
+                break
     return sorted(out, key=lambda m: m['d'])
 
 
-def _eyes_mirror(rows, n=900):
-    pool = [o for o in rows if 4 <= len(o['msg']) <= 28 and common.is_clean_utterance(o['msg'])]
+def _eyes_mirror(rows, n=900, blocked=None, redact_list=None):
+    blocked = blocked or set()
+    pool = [o for o in rows if o['msg'] not in blocked and not _is_sensitive_text(o['msg'], redact_list)
+            and 4 <= len(o['msg']) <= 28 and common.is_clean_utterance(o['msg'])]
+    if not pool:
+        pool = [o for o in rows if o['msg'] not in blocked and not _is_sensitive_text(o['msg'], redact_list)]
     random.seed(7)
-    pick = random.sample(pool, min(n, len(pool))) if pool else rows[:min(n, len(rows))]
-    return [{'t': o['msg'].replace('\n', ' ')[:40], 'd': o['date'], 'a': AGENT_NAMES.get(o['agent'], o['agent'])} for o in pick]
+    pick = random.sample(pool, min(n, len(pool))) if pool else []
+    return [{'t': _privacy.redact_text(o['msg'], redact_list).replace('\n', ' ')[:40] if redact_list is not None
+             else o['msg'].replace('\n', ' ')[:40],
+             'd': o['date'], 'a': AGENT_NAMES.get(o['agent'], o['agent'])} for o in pick]
 
 
-def _eyes_curated_mirror(script):
+def _eyes_curated_mirror(script, redact_list=None):
     """镜面精选：优先用 eyes_script.json 的 mirror_quotes（支持按 zone 分区），其次读 profile/mirror.md。"""
     zones = {'think': [], 'mouth': [], 'heart': [], 'hands': []}
     all_items = []
@@ -1143,7 +1252,8 @@ def _eyes_curated_mirror(script):
     for it in mq:
         if not isinstance(it, dict) or not it.get('t'):
             continue
-        row = {'t': it['t'], 'd': it.get('d', ''), 'a': AGENT_NAMES.get(it.get('a', ''), it.get('a', ''))}
+        text = _privacy.redact_text(it['t'], redact_list) if redact_list else it['t']
+        row = {'t': text, 'd': it.get('d', ''), 'a': AGENT_NAMES.get(it.get('a', ''), it.get('a', ''))}
         all_items.append(row)
         z = it.get('zone')
         if z in zones:
@@ -1153,16 +1263,17 @@ def _eyes_curated_mirror(script):
     p = os.path.join(wm.DATA, 'profile', 'mirror.md')
     if os.path.exists(p):
         md = open(p, encoding='utf-8', errors='replace').read()
-        items = [{'t': q, 'd': d, 'a': AGENT_NAMES.get(a, a)}
+        items = [{'t': _privacy.redact_text(q, redact_list) if redact_list else q, 'd': d, 'a': AGENT_NAMES.get(a, a)}
                  for d, q, a in re.findall(r'-\s*(\d{4}-\d{2}-\d{2})\s*「([^」]+)」\s*([\w\-]*)', md)]
         if items:
             return items, zones
     return [], zones
 
 
-def _eyes_agents(rows, ai_eyes_md, script):
+def _eyes_agents(rows, ai_eyes_md, script, redact_list=None, blocked=None):
     """每个 AI 一个聊天窗：气泡优先级 eyes_script.agent_bubbles -> ai-eyes.md 工具卡原话 -> 高信噪比抽样。
     支持用完整展示名（如 DeepSeek Harness / Claude Code）或内部 id（dsh / claude-code）写工具卡头。"""
+    blocked = blocked or set()
     titles = {}
     for key, t in re.findall(r'^(?:### |\*\*)([\w\- /]+)[：:](.+?)(?:\*\*)?\s*$', ai_eyes_md, re.M):
         raw_k = key.strip()
@@ -1194,19 +1305,34 @@ def _eyes_agents(rows, ai_eyes_md, script):
         chosen = []
         for cand_key, cand_val in script_bubbles.items():
             if _resolve_agent_id(cand_key) == aid and isinstance(cand_val, list):
-                chosen = [{'t': x['t'], 'd': x.get('d', '')} for x in cand_val if isinstance(x, dict) and x.get('t')][:3]
+                chosen = []
+                for x in cand_val:
+                    if isinstance(x, dict) and x.get('t'):
+                        text = _privacy.redact_text(x['t'], redact_list) if redact_list is not None else x['t']
+                        chosen.append({'t': text, 'd': x.get('d', '')})
+                chosen = chosen[:3]
                 break
         if not chosen:
-            chosen = md_quotes.get(aid, [])[:3]
+            chosen = [q for q in md_quotes.get(aid, [])
+                      if q.get('t') and q['t'] not in blocked and not _is_sensitive_text(q['t'], redact_list)][:3]
         if not chosen:
-            chosen = _eyes_typical(items, med)
-        pool = [o for o in items if len(o['msg']) <= 60 and common.is_clean_utterance(o['msg'])]
-        longest = max(pool, key=lambda o: len(o['msg'])) if pool else items[0]
-        # 该工具专属表达指纹（优先动态挖掘，保证不空）
-        ag_phrases = [{'text': p['phrase'], 'n': p['count'], 'first': p['first'], 'last': p['last']}
-                      for p in common.extract_personal_phrases(items, top_n=5, min_count=2, min_days=1)]
-        if not ag_phrases:
-            ag_phrases = _eyes_phrases(items, 5)
+            chosen = _eyes_typical(items, med, blocked=blocked, redact_list=redact_list)
+        pool = [o for o in items if o['msg'] not in blocked and not _is_sensitive_text(o['msg'], redact_list)
+                and len(o['msg']) <= 60 and common.is_clean_utterance(o['msg'])]
+        if pool:
+            longest = max(pool, key=lambda o: len(o['msg']))
+        else:
+            rest = [o for o in items if o['msg'] not in blocked and not _is_sensitive_text(o['msg'], redact_list)]
+            # 该工具没有可展示的原话时，不能拿刚被排除的第一条补位。
+            longest = rest[0] if rest else {'msg': '暂无可展示的原话', 'date': ''}
+        sample_text = _privacy.redact_text(longest['msg'], redact_list) if redact_list is not None else longest['msg']
+        # 该工具专属表达指纹（优先动态挖掘，保证不空；同样过硬门槛与脱敏过滤）
+        ag_candidates = [{'text': p['phrase'], 'n': p['count'], 'first': p['first'], 'last': p['last']}
+                         for p in common.extract_personal_phrases(items, top_n=5, min_count=2, min_days=1)]
+        if not ag_candidates:
+            ag_candidates = _eyes_phrases(items, 5)
+        ag_phrases = _safe_phrase_candidates(ag_candidates, items, redact_list)
+        raw_phrases = _eyes_phrases(items, 5, keep_filler=True)
         out.append({
             'id': ag,
             'agent': disp,
@@ -1215,9 +1341,9 @@ def _eyes_agents(rows, ai_eyes_md, script):
             'title': titles.get(aid, ''),
             'logo': _agent_logo(ag),
             'phrases': ag_phrases,
-            'phrases_raw': _eyes_phrases(items, 5, keep_filler=True),
+            'phrases_raw': _safe_phrase_candidates(raw_phrases, items, redact_list),
             'typical': chosen,
-            'sample': {'t': longest['msg'], 'd': longest['date']},
+            'sample': {'t': sample_text, 'd': longest['date']},
         })
     return out
 
@@ -1255,8 +1381,10 @@ def _eyes_lines():
                 facts.append(f)
         qm = re.search(r'现在的问题是[：:]\s*(.+)', sec)
         kind = 'closed' if '收线' in st else ('stalled' if '准备' in st or '下文' in st else 'open')
+        # 最新日期必须先按完整节点算，再截断展示前 6 个节点，避免丢掉第 7 个之后的进展
+        last_date = max((x['d'] for x in facts), default='')
         out.append({'name': name, 'status': st, 'kind': kind, 'facts': facts[:6],
-                    'question': qm.group(1).strip() if qm else ''})
+                    'last_date': last_date, 'question': qm.group(1).strip() if qm else ''})
     return out
 
 
@@ -1275,25 +1403,32 @@ def build_ai_eyes_page():
     tpl_p = os.path.join(TPL, 'ai_eyes.html')
     if not rows or not os.path.exists(tpl_p):
         return None
+    redact_list = _privacy.load_redact_list(wm.DATA)
+    blocked = _unsafe_short_texts(rows, redact_list)
     ap = os.path.join(wm.DATA, 'profile', 'ai-eyes.md')
     ai_eyes_md = open(ap, encoding='utf-8', errors='replace').read() if os.path.exists(ap) else ''
     script = _load_eyes_script()
-    curated, mirror_zones = _eyes_curated_mirror(script)
-    group_chat = script.get('group_chat') if isinstance(script.get('group_chat'), list) else []
+    curated, mirror_zones = _eyes_curated_mirror(script, redact_list)
+    raw_group_chat = script.get('group_chat') if isinstance(script.get('group_chat'), list) else []
+    group_chat = _sanitize_group_chat(raw_group_chat, redact_list)
+    auto_sampled = not bool(script) or not bool(group_chat)
     data = {
         'today': datetime.date.today().isoformat(),
         'total': len(rows),
         'span': [min(o['date'] for o in rows), max(o['date'] for o in rows)],
-        'phrases': _eyes_phrases(rows),
-        'phrases_raw': _eyes_phrases(rows, keep_filler=True),
-        'mirror': curated or _eyes_mirror(rows),
+        'phrases': _safe_phrase_candidates(_eyes_phrases(rows), rows, redact_list),
+        'phrases_raw': _safe_phrase_candidates(_eyes_phrases(rows, keep_filler=True), rows, redact_list),
+        'mirror': curated or _eyes_mirror(rows, blocked=blocked, redact_list=redact_list),
         'mirror_zones': mirror_zones,
         'group_chat': group_chat,
-        'agents': _eyes_agents(rows, ai_eyes_md, script),
+        'auto_sampled': auto_sampled,
+        'sampling_note': '脚本抽样（未经人工精选）' if auto_sampled else '',
+        'agents': _eyes_agents(rows, ai_eyes_md, script, redact_list=redact_list, blocked=blocked),
         'lines': _eyes_lines(),
         'promises': _eyes_promises(),
-        'hands': _eyes_hands(rows),
+        'hands': _eyes_hands(rows, blocked=blocked, redact_list=redact_list),
     }
+    data = _redact_eyes_value(data, redact_list)
     tpl = open(tpl_p, encoding='utf-8').read()
     html = tpl.replace('/*__DATA__*/null', json.dumps(data, ensure_ascii=False).replace('</', '<\\/'))
     return ('html/ai-eyes.html', html)
@@ -1307,23 +1442,21 @@ def write_lines_index():
         if os.path.exists(p):
             os.remove(p)
         return
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, 'w', encoding='utf-8') as f:
-        for l in lines:
-            f.write(json.dumps({
-                'name': l['name'], 'kind': l['kind'], 'status': l['status'],
-                'last_date': max((x['d'] for x in l['facts']), default=''),
-                'question': l['question'],
-            }, ensure_ascii=False) + '\n')
+    rows = [{
+        'name': l['name'], 'kind': l['kind'], 'status': l['status'],
+        'last_date': l.get('last_date') or max((x['d'] for x in l['facts']), default=''),
+        'question': l['question'],
+    } for l in lines]
+    common.atomic_write_jsonl(p, rows)
 
 
 def _promises_all_layers():
+    """全局层 + 项目层承诺账本；在 skill 安装包目录执行时不把技能目录当项目层。"""
     rows = []
-    for p in wm._ledger_paths():
-        for o in load_jsonl_path(p):
-            o = dict(o)
-            o['_ledger'] = wm._ledger_tag(p)
-            rows.append(o)
+    for o in common.read_all_promises(wm.DATA, os.getcwd(), include_closed=True):
+        row = dict(o)
+        row['_ledger'] = '项目账本' if row.get('_scope') == 'project' else '全局账本'
+        rows.append(row)
     return rows
 
 
@@ -1373,7 +1506,8 @@ def build_tracker():
 def write_out(rel, content):
     p = os.path.join(wm.PRODUCTS, rel)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, 'w', encoding='utf-8') as f:
+    # 临时文件写完再原子替换，渲染中途异常不会破坏上次生成的完整网页
+    with common._atomic_file(p) as f:
         f.write(content)
     print('生成 -> products/%s' % rel)
 

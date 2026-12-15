@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 把 wordmirror 的源头副本分发到各 Agent 客户端的 skills 目录。
+# 把 wordmirror 允许对外发布的文件白名单同步到各 Agent 客户端的 skills 目录。
 # 用法：bash skills/wordmirror/scripts/sync.sh
 # 数据（~/.wordmirror/）不进 skill 目录，天然共享，本脚本只管代码/文档版本。
-# 注意：_prototype/ 里可能有真实数据的渲染稿（本地 gitignore 着），绝不能扩散——同步时排除。
+# 只按白名单复制：原型目录、测试、缓存和未知文件都不会被拷到客户端，杜绝真实数据误泄露。
 set -e
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 SRC="$ROOT/skills/wordmirror"
@@ -12,14 +12,18 @@ DESTS=(
   "$HOME/.cursor/skills-cursor"
   "$HOME/.workbuddy/skills"
 )
+# 白名单：仅这些顶层条目明确允许对外发布
+ALLOW=(SKILL.md README.md LICENSE references scripts assets)
 for dest in "${DESTS[@]}"; do
   [ -d "$dest" ] || { echo "跳过（不存在）：$dest"; continue; }
   rm -rf "$dest/wordmirror"          # 整目录替换，防止残留已删除的旧文件
-  cp -r "$SRC" "$dest/wordmirror"
-  # 剥掉不该进客户端的东西：原型目录（可能有真实数据稿）、测试、缓存
-  rm -rf "$dest/wordmirror/_prototype" "$dest/wordmirror/tests"
+  mkdir -p "$dest/wordmirror"
+  for item in "${ALLOW[@]}"; do
+    [ -e "$SRC/$item" ] || continue
+    cp -R "$SRC/$item" "$dest/wordmirror/"
+  done
+  # 清掉同步目录里的 Python 缓存
   find "$dest/wordmirror" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
-  rm -rf "$dest/wordmirror/.pytest_cache"
-  echo "同步 wordmirror → $dest"
+  echo "同步 wordmirror → $dest（白名单）"
 done
 echo "完成。源头：$SRC"
