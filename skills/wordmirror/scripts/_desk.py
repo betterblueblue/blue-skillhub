@@ -1,0 +1,573 @@
+"""行动复盘：先排除不展示的来源，最后统一遮住私人信息。"""
+import datetime as dt
+import hashlib
+import json
+import re
+import uuid
+from collections import Counter, defaultdict
+from contextvars import ContextVar
+from itertools import zip_longest
+from pathlib import Path
+
+import _antiloop as actions
+import _common as common
+from _privacy import Privacy, HIDDEN_REPORT
+import _themes as themes
+from _registry import norm_agent
+
+
+RANGES = {'30d': '最近 30 天', '90d': '最近 90 天', 'all': '全部'}
+_FIELDS = ('msg_id', 'date', 'agent', 'sid', 'proj', 'msg')
+
+
+def _read(path):
+    return path.read_text(encoding='utf-8-sig') if path.is_file() else ''
+
+
+def _day(value=None):
+    if value is None:
+        return dt.date.today()
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if not common.valid_date(value):
+        raise ValueError('请用 YYYY-MM-DD 填写有效日期。')
+    return dt.date.fromisoformat(value)
+
+
+def _key(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _valid_day(value):
+    return common.valid_date(value) and '1900' <= value[:4] <= '2100'
+
+
+def _dated(rows, name, policy, fields=('date',)):
+    bad = 0
+    for row in rows:
+        if any((field in row and row[field] not in (None, '') and not _valid_day(row[field]))
+               or (name == 'corpus_dedup.jsonl' and not row.get(field)) for field in fields):
+            bad += 1
+        elif policy.allowed(row):
+            yield row
+    if bad:
+        policy.warnings.append(f'{name} 有 {bad} 条记录日期不对，已跳过。')
+
+
+def _corpus(data_dir, policy, replies=False):
+    name = 'ai_messages.jsonl' if replies else 'corpus_dedup.jsonl'
+    rows = common.read_ledger(Path(data_dir) / name, strict=False, warnings=policy.warnings,
+                              message_prefix='ai-line' if replies else 'line')
+    if not replies:
+        policy.index_sessions(rows)
+    seen = set()
+    for r in _dated(rows, name, policy):
+        if r['msg_id'] in seen or not isinstance(r.get('msg'), str) or not r['msg'].strip():
+            continue
+        if not replies and (r.get('role', 'user') not in ('user', 'u', 'human') or common.is_agent_dispatch(r['msg'])):
+            continue
+        seen.add(r['msg_id'])
+        row = {k: str(r.get(k) or '') for k in _FIELDS}
+        row.update(role='assistant' if replies else 'user', seq=r.get('seq'))
+        yield row
+
+
+def search_corpus(data_dir, query='', agent='', limit=40, *, warnings=None):
+    policy = Privacy(data_dir, warnings)
+    term, agent = query.strip().casefold(), norm_agent(agent)
+    rows = [r for r in _corpus(data_dir, policy) if (not agent or norm_agent(r['agent']) == agent)
+            and (not term or term in r['msg'].casefold() or term in r['proj'].casefold())]
+    rows.sort(key=lambda r: r['date'], reverse=True)
+    return policy.clean(rows[:max(1, min(int(limit), 200))])
+
+
+def fetch_context(data_dir, sid='', date='', agent='', msg_id='', around=10, *, warnings=None):
+    if isinstance(msg_id, int):  # 旧调用的第五个位置参数是前后条数。
+        around, msg_id = msg_id, ''
+    if not sid.strip() and not msg_id:
+        return []
+    if date and not msg_id:
+        _day(date)
+    policy = Privacy(data_dir, warnings)
+    agent = norm_agent(agent)
+    width = max(0, min(int(around), 50))
+    sessions = defaultdict(list)
+    for replies in (False, True):
+        for row in _corpus(data_dir, policy, replies):
+            tool = norm_agent(row['agent'])
+            if (not sid or row['sid'] == sid) and (not agent or agent == tool):
+                sessions[tool, row['sid']].append(row)
+    result = []
+    for rows in sessions.values():
+        if msg_id and not any(r['msg_id'] == msg_id for r in rows):
+            continue
+        ordered = all(re.fullmatch(r'[0-9]{1,18}', str(r['seq'])) for r in rows)
+        if ordered:
+            rows.sort(key=lambda r: int(r['seq']))
+        else:
+            pairs = zip_longest([r for r in rows if r['role'] == 'user'],
+                                [r for r in rows if r['role'] == 'assistant'])
+            rows = [r for pair in pairs for r in pair if r]
+        index = next((i for i, r in enumerate(rows) if (r['msg_id'] == msg_id if msg_id else
+                      not date or r['date'] == date)), None)
+        if index is None:
+            continue
+        rows[index]['highlight'] = True
+        if not ordered:
+            rows[index]['note'] = '旧记录缺少顺序号，AI 回复与原话不一定一一对应。'
+        result.extend(rows[max(0, index - width):index + width + 1])
+        if msg_id:
+            break
+    return policy.clean(result)
+
+
+_NOISE = re.compile(r'```[\s\S]*?(?:```|$)|`[^`]*`|(?:https?://|www\.)[^\s，。；！？]+|'
+                    r'(?:[a-z]:|~|\.{1,2}|[\w.-]+)?[\\/][^\s，。；！？]+|\[已脱敏\]|'
+                    r'\b[\w.-]+\.(?:py|js|ts|md|jsonl?|html|txt)\b', re.I)
+_GREETING = re.compile(r'^(?:(?:你好|麻烦你?|帮我|请问|请你?|我想要|能不能|可以吗|给我|先把)[ ，,：:]*)+')
+_ICONS = [('exam', '考试|备考|模考|考完|考了|成绩|真题|做题|刷题|错题|试题|交卷|行测|申论|复习|面试'), ('code', '代码|脚本|项目|仓库|skill|开发|网页|部署'),
+          ('doc', '博客|文章|写作|简历|文档|日记'), ('audio', '英语|口语|录音|音频|听力'),
+          ('headphone', '播客|剪辑|视频'), ('blueprint', '架构|设计|规划|方案|产品'),
+          ('ticket', '习惯|健康|锻炼|日程|实验')]
+
+
+_CATEGORIES = dict(exam='考试与练习', code='开发', doc='写作', audio='音频', headphone='播客与视频',
+                   blueprint='设计与规划', ticket='习惯与日程', folder='其他记录')
+_MATERIAL = re.compile(r'^[^\u4e00-\u9fffA-Za-z0-9]|尊敬的|此致|敬礼|根据.{0,5}材料|给定资料|阅读以下|'
+                       r'下列.{0,12}(?:说法|正确|错误|符合)|参考答案|题目解析|[A-DＡ-Ｄ][.．、：:]|'
+                       r'^[0-9]+[、.．]|[甲乙丙丁](?:某|可以|应当|有权)|「.{35}|“.{35}')
+_FRAGMENT = re.compile(r'^(?:\d|这些|那些|这个|那个|我|你|都|也|还|就|先|很|嗯|啊|是|不|要|再|都想|一起)*'
+                       r'(?:想做|放着|做|弄|试试|看看|这样|那样|算了|研究一下|有新想法)(?:了|呀|吧|啊|呢|嘛|的|吗)*$')
+_SUBJECT = re.compile(r'搜索|缓存|界面|前端|后端|数据库|接口|脚本|插件|组件|登录|权限|页面|文档|工作流|'
+                      r'命令行|仪表盘|视频|音频|笔记|简历|文章|备考|错题|题库|测试|模型|助手|提示词|'
+                      r'(?<![a-zA-Z])[A-Za-z][A-Za-z0-9_-]{2,13}(?![a-zA-Z0-9_-])')
+
+
+def _substantial(text):
+    return len(re.findall(r'[\u4e00-\u9fff]', text)) >= 4 and not _FRAGMENT.fullmatch(text)
+
+
+def _short(msg, topic=''):
+    text = _GREETING.sub('', _NOISE.sub(' ', common.strip_invisible(msg)).strip())
+    if not _substantial(text) or _MATERIAL.search(text):
+        return ''
+    parts = [p.strip() for p in re.split('[，,。！？；;：:\n]', text)]
+    parts = [p for p in parts if actions._PREP.search(p) and _substantial(p)
+             and not re.search(r'的时候$|^\d+都|(?:已|全部|逐步)完成|完成全部|帮我重构$', p)]
+    if not parts:
+        return ''
+    for phrase in parts:
+        if version := re.search(r'([Vv]\d+)(?:来)?重构$', phrase):
+            return f'重构{version[1]}版本'
+        if (re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9_-]{4,10}', phrase)
+                and not re.search(r'方法论|赛道|路线图|^\d|(?:的|了|啊|呀|吗|呢|吧|然后|一下)$', phrase)):
+            return phrase
+    # 长句只取动作附近的名词，不把截断的半句话印在纸上。
+    context = topic if topic not in _CATEGORIES.values() and len(topic) <= 13 and '[' not in topic else ''
+    for phrase in parts:
+        match = actions._PREP.search(phrase)
+        nearby = [m for m in _SUBJECT.finditer(phrase) if m.end() >= match.start()-10 and m.start() <= match.end()+12]
+        nearby.sort(key=lambda m: min(abs(m.start()-match.end()), abs(m.end()-match.start())))
+        subject = next((m[0] for m in nearby if m[0].lower() not in ('the', 'and', 'for', 'img', 'src', 'onerror', 'window')), context)
+        if not subject:
+            continue
+        if '重构' in phrase:
+            return f'重构{subject}' if _substantial('重构' + subject) else f'重构{subject}项目'
+        if '架构' in phrase or '系统' in phrase:
+            return f'梳理{subject}架构'
+        if '工具' in phrase:
+            return f'挑选{subject}工具'
+        if '整理资料' in phrase:
+            return f'整理{subject}资料'
+        if '优化流程' in phrase:
+            return f'优化{subject}流程'
+        return f'研究{subject}方案'
+    for pattern, label in [('整理资料', '整理手头的资料'), ('重构', '推敲重构方案'), ('系统|架构', '梳理系统架构'),
+                           ('工具', '比较几种工具'), ('流程|方法论|研究一下', '先研究怎么做'),
+                           ('计划|路线图', '重新做计划'), ('方向|赛道', '考虑换个方向')]:
+        if re.search(pattern, text):
+            return label
+    return ''
+
+
+def _project_name(project):
+    # 有的工具把盘符和父目录也编码进了末级目录名。
+    project = re.sub(r'^([a-z])-(?=(?:agent|work|projects?|repos?|code|dev)-)', r'\1--', project.strip('-'), flags=re.I)
+    name = common.topic({'proj': project})
+    if ('[已脱敏]' in name or name in ('(none)', 'none', 'null', 'unknown', 'default', 'untitled', '.', '..', '~')
+            or re.fullmatch(r'[a-z]:|[a-f0-9-]{6,}|\d+', name)):
+        return ''
+    return name
+
+
+def _action_quote(rows, policy):
+    for row in rows:
+        text = common.strip_invisible(row['msg'])
+        if len(text) > 180 or _MATERIAL.search(text) or not common.is_clean_utterance(text):
+            continue
+        text = policy.clean(text)
+        for sentence in re.split(r'[。！；\n]', text):
+            sentence = sentence.strip()
+            if (4 <= len(sentence) <= 56 and _substantial(sentence) and '[已脱敏]' not in sentence
+                    and not re.search(r'^(?:因为|所以|但是|如果|假设|比如)|马上|快要|即将|之前|以后|去推进|吧$', sentence)
+                    and not _MATERIAL.search(sentence) and not sentence.endswith(('？', '?', '…', '，', ','))
+                    and (actions._shipped(sentence) if row['kind'] == 'ship' else actions._PREP.search(sentence))):
+                return sentence
+    return ''
+
+
+def _icon(text, shipped):
+    icon = next((key for key, pattern in _ICONS if re.search(pattern, text, re.I)), 'folder')
+    return 'headphone' if icon == 'audio' and not shipped else icon
+
+
+def _compare(objects):
+    left = objects[0] if objects else None
+    right = next((o for o in objects[1:] if o['kind'] != left['kind']), objects[1] if len(objects) > 1 else None)
+    return dict(left_id=left['id'] if left else '', right_id=right['id'] if right else '',
+                headline='这两件事分别做到哪一步了？' if right else '还没有两件事可以对照。',
+                left_point=left['summary'] if left else '', right_point=right['summary'] if right else '',
+                suggestion='左边这件事，哪一步最管用？右边这件事也试试这一步，先做点什么给别人看？' if right else '',
+                prefill_bet_title=right['title'] if right else '')
+
+
+def _assign(rows, catalog, links):
+    # 一条原话只算一次。手工归类优先；没有手工归类时才用主题词、线索名或项目名。
+    assigned = {}
+    for theme in catalog:
+        if theme['status'] == 'active':
+            for action, row, _ in themes.classify_messages(theme, links, rows):
+                if action == 'link' or (action == 'candidate' and id(row) not in assigned):
+                    assigned[id(row)] = theme
+    return assigned
+
+
+def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period):
+    names = {t['id']: t['name'] for t in catalog}
+    line_index = {(fact['d'], fact['q']): line['name'] for line in lines for fact in line['facts']}
+    groups = defaultdict(lambda: dict(prep=[], ship=[], other=[], theme_id='', note='', date=''))
+    preparations = {}
+    projects = {}
+    for r in reversed(rows):
+        theme = assigned.get(id(r))
+        title = theme['name'] if theme else line_index.get((r['date'], r['msg']))
+        if title:
+            title = policy.clean(title.strip())
+        else:
+            # 先遮住完整路径，再截项目名，避免截断邮箱等内容后无法识别。
+            if r['proj'] not in projects:
+                projects[r['proj']] = _project_name(policy.clean(r['proj']))
+            title = projects[r['proj']] or _CATEGORIES[_icon(r['msg'], True)]
+        kind = r['kind']
+        group = groups[title]
+        group[kind].append(r)
+        if theme:
+            group['theme_id'] = theme['id']
+        if kind == 'prep':
+            short = policy.clean(_short(policy.clean(r['msg']), title))
+            if not short or '[已脱敏]' in short:
+                continue
+            if short in preparations:
+                preparations[short]['count'] += 1
+            elif len(preparations) < 16:
+                preparations[short] = dict(id=r['msg_id'], msg_id=r['msg_id'], short=short, count=1, full=r['msg'],
+                                           date=r['date'], agent=r['agent'], sid=r['sid'], topic=title,
+                                           emphasis=('circle', 'underline', 'star', 'plain')[len(preparations) % 4])
+    for item in preparations.values():
+        if item['count'] > 1:
+            item['short'] += f" ×{item['count']}"
+    for b in bets:
+        if b['status'] == 'active' and start <= b['created_at'] <= end:
+            group = groups[policy.clean(names.get(b.get('theme'), b['title']).strip())]
+            group.update(theme_id=b.get('theme') or group['theme_id'], note=b.get('first_ship') or b['title'],
+                         date=b['created_at'])
+    for line in lines:
+        if start <= line['last_date'] <= end and line['kind'] != 'closed':
+            groups[policy.clean(line['name'].strip())].update(note=line['question'] or line['status'], date=line['last_date'])
+    objects = []
+    for title, group in groups.items():
+        prep, ship = len(group['prep']), len(group['ship'])
+        if not (prep or ship or group['date']):
+            continue
+        candidates = group['ship'] + group['prep'] + group['other']
+        # 先给每个工具留一条，再按时间补齐，避免最后几条都来自同一工具。
+        sources, tools = [], set()
+        for row in candidates:
+            if row['agent'] not in tools:
+                sources.append(row)
+                tools.add(row['agent'])
+            if len(sources) == 8:
+                break
+        for row in candidates:
+            if len(sources) == 8:
+                break
+            if row not in sources:
+                sources.append(row)
+        icon = _icon(title, ship)
+        if icon == 'folder':
+            icon = _icon(' '.join(r['msg'] for r in sources), ship)
+        stamp = f'{ship}次' if ship else '未完'
+        relevant = group['ship'] or group['prep']
+        latest = relevant[0]['date'] if relevant else group['date']
+        summary = (f"{period}{'推进' if ship else '准备'} {ship or prep} 次，最近在 {latest[5:]}。"
+                   if relevant else f'截至 {latest[5:]}，还没有推进记录。')
+        quote = _action_quote(relevant, policy)
+        if not relevant and group['note']:
+            note = policy.clean(group['note']).strip()
+            if len(note) <= 80 and not _MATERIAL.search(note) and common.is_clean_utterance(note):
+                summary = note
+        objects.append(dict(id='obj-' + _key(title), kind='shipped' if ship else 'unshipped', icon=icon,
+                            title=title, badge_text=title[:7],
+                            stamp_text=stamp if len(stamp) <= 4 else '多次',
+                            date_label=latest, summary=summary,
+                            quote_note=quote,
+                            topic=title, theme_id=group['theme_id'], prep_count=prep, shipped_count=ship,
+                            sources=[{k: r[k] for k in _FIELDS} for r in sources]))
+    objects.sort(key=lambda o: (o['shipped_count'], o['prep_count'], o['date_label']), reverse=True)
+    shipped = [o for o in objects if o['shipped_count']]
+    waiting = [o for o in objects if not o['shipped_count']]
+    overflow = shipped[4:] + waiting[2:]
+    return dict(prep_items=list(preparations.values()), shipped_objects=shipped[:4], unshipped_objects=waiting[:2],
+                overflow_objects=overflow[:24], overflow_total=len(overflow), compare_default=_compare(objects)), len(shipped), len(waiting)
+
+
+def _letter(data_dir, policy, visible):
+    import render
+    note = policy.report(data_dir / 'profile/note.md', visible).strip()
+    title = re.match(r'^#\s+(.+)', note)
+    date = re.search(r'\d{4}-\d{2}-\d{2}', title[1] if title else '')
+    paragraphs = re.split(r'\n\s*\n', note[title.end():].strip() if title else note)
+    claims = []
+    records = common.read_source_ledger(data_dir / 'user_writebacks.jsonl', strict=False, warnings=policy.warnings)
+    writebacks, _ = common.active_writebacks(records)
+    writebacks = list(_dated(writebacks, 'user_writebacks.jsonl', policy))
+    corrections = {r['target_claim_id']: r for r in writebacks if r.get('kind') == 'claim_dismiss'
+                   and isinstance(r.get('target_claim_id'), str)}
+    insights = common.read_ledger(data_dir / 'profile/insights.jsonl', strict=False, warnings=policy.warnings)
+    for r in _dated(insights, 'insights.jsonl', policy):
+        fact = r.get('fact') or r.get('text')
+        if not isinstance(fact, str) or not fact.strip() or r.get('status', 'active') not in ('active', 'confirmed', 'dismissed'):
+            continue
+        evidence = r.get('evidence') or []
+        evidence = evidence if isinstance(evidence, list) else [evidence]
+        if any(isinstance(e, dict) and not policy.allowed(e) for e in evidence):
+            continue
+        if policy.restricted and any((e.get('msg') if isinstance(e, dict) else e) not in visible
+                                     for e in evidence if isinstance(e, str) or isinstance(e, dict) and isinstance(e.get('msg'), str)):
+            continue
+        key = str(r.get('id') or '').strip()
+        claim_id = key or 'note-' + _key(' '.join(fact.split()).casefold())
+        correction = corrections.get(claim_id)
+        if key and r.get('status') == 'dismissed':
+            # 有正式编号的判断同步完成后沿用旧版行为，移出列表。旧判断只能依靠补记保留划掉状态。
+            continue
+        status = 'dismissed' if correction else r.get('status', 'active')
+        reply = (correction.get('reply') or correction.get('msg')) if correction else r.get('user_reply') or r.get('reply', '')
+        claims.append(dict(id=claim_id, source_type='insight' if key else 'note', text=fact,
+                           type_label=render.INSIGHT_TYPE.get(str(r.get('type')), '发现'), status=status,
+                           evidence=evidence, reply=reply))
+    return dict(title=title[1] if title else '镜中来信', date=date[0] if date else '',
+                paragraphs=[p for p in paragraphs if p] or ['还没有来信。聊天里没提到的进展，可以在下面补上。'], claims=claims,
+                writebacks=[{k: r.get(k, '') for k in ('id', 'date', 'topic', 'msg')}
+                            for r in writebacks if policy.allowed(r)])
+
+
+def _eyes(data_dir, rows, policy, visible):
+    import render
+    md = policy.report(data_dir / 'profile/ai-eyes.md', visible)
+    try:
+        stats = json.loads(_read(data_dir / 'stats_agents.json') or '{}')
+        if not isinstance(stats, dict) or any(not isinstance(v, dict) or type(v.get('msgs')) is not int for v in stats.values()):
+            raise ValueError
+    except (OSError, ValueError, RecursionError):
+        policy.warnings.append('stats_agents.json 格式不对，已按可用原话统计。')
+        stats = {}
+    counts = Counter(norm_agent(r['agent']) for r in rows if r['agent'])
+    examples = {}
+    for r in rows:
+        if common.is_clean_utterance(r['msg']) and len(r['msg']) <= 150:
+            examples[norm_agent(r['agent'])] = (r['date'], r['msg'], '')
+    # 只统计回复数，不把整段 AI 对话塞进导出的网页。完整对话留在上下文查询里。
+    replies = Counter(norm_agent(r['agent']) for r in _corpus(data_dir, policy, replies=True) if r['agent'])
+    for tool in replies:
+        counts.setdefault(tool, 0)
+    if not policy.dirs:
+        for name, values in stats.items():
+            if isinstance(values, dict) and type(values.get('msgs')) is int:
+                counts[norm_agent(name)] = values['msgs']
+    cards, misreads = {}, []
+    md = re.sub(r'^### (?=AI 也看错过)', '## ', md, flags=re.M)
+    for section in re.split(r'(?=^## )', '## 工具\n' + md, flags=re.M):
+        if not section.strip():
+            continue
+        title, blocks = render._parse_agent_section(section)
+        if '看错' in title or '误读' in title:
+            _, quotes, _ = render._parse_ai_section(section)
+            for left, right in zip(quotes[::2], quotes[1::2]):
+                misreads.append(dict(ai_say=left[1], user_reply=right[1], date=left[0], agent=left[2]))
+            continue
+        for b in blocks:
+            if not b['head']:
+                continue
+            name, _, tag = b['head'].replace('：', ':').partition(':')
+            tool = render._resolve_agent_id(name)
+            cards[tool] = (tag.strip(), dict(render._agent_fields(b['prose'])), b['quotes'])
+            counts.setdefault(tool, 0)
+    agents = []
+    for tool, count in counts.most_common():
+        if tool in policy.agents:
+            continue
+        nickname, fields, quotes = cards.get(tool, ('', {}, []))
+        date, quote, _ = quotes[0] if quotes else examples.get(tool, ('', '', ''))
+        agents.append(dict(id=tool, name=render.AGENT_NAMES.get(tool, tool), nickname=nickname,
+                           msgs=count, reply_count=replies[tool], role=policy.clean(fields.get('主要用来', '')),
+                           style=fields.get('在这里怎么说话', ''),
+                           quote=quote, quote_date=date))
+    return dict(agents=agents, misreads=misreads, note=md if md == HIDDEN_REPORT else '')
+
+
+# 仅在本机服务渲染当前请求时复用数据，命令行导出仍从文件读取。
+_page_payload = ContextVar('desk_page_payload', default=None)
+
+
+def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offline_snapshots=False, today=None):
+    import render
+    data_dir = Path(data_dir)
+    range_id = range_id if isinstance(range_id, str) and range_id in RANGES else '30d'
+    cached = _page_payload.get()
+    if cached and cached[:4] == (data_dir, project_dir, range_id, include_offline_snapshots) and today is None:
+        return cached[4]
+    policy = Privacy(data_dir)
+    day = _day(today)
+    cutoff = day.isoformat()
+    rows = sorted((r for r in _corpus(data_dir, policy) if common.valid_date(r['date']) and r['date'] <= cutoff),
+                  key=lambda r: r['date'])
+    latest = rows[-1]['date'] if rows else ''
+    blank = (day - _day(latest)).days if latest else 0
+    end = _day(latest) if blank >= 30 else day
+    note = f'最后一条记录在 {latest}，距今 {blank} 天。' if blank else ('' if rows else '还没有可展示的原话。')
+    catalog = themes.load_themes(data_dir)
+    links = themes.load_theme_links(data_dir, known={t['id'] for t in catalog})
+    bets = list(_dated(actions.list_bets(data_dir, True, day, warnings=policy.warnings), actions.BETS, policy,
+                       ('created_at', 'deadline', 'settled_at')))
+    freezes = list(_dated(actions.list_freezes(data_dir, True, day, warnings=policy.warnings), actions.FREEZES, policy,
+                          ('created_at', 'updated_at', 'until', 'wake_date')))
+    promises = list(_dated(common.read_all_promises(data_dir, project_dir, warnings=policy.warnings),
+                           'promises.jsonl', policy))
+    visible = {r['msg'] for r in rows} if policy.restricted else set()
+    lines = render._eyes_lines(data_dir, md=policy.report(data_dir / 'profile/lines.md', visible))
+    # 共用原话、分类和主题归属，各个时间窗只选取对应日期。
+    clues = []
+    for r in rows:
+        msg = r['msg']
+        if actions._CODE.fullmatch(msg) or common.is_paste_or_code(msg):
+            continue
+        kind = 'ship' if actions._shipped(msg) else 'prep' if actions._PREP.search(msg) else 'other'
+        clues.append(dict(r, kind=kind))
+
+    assigned = _assign(clues, catalog, links)
+
+    def window(key):
+        start = (rows[0]['date'] if rows else end.isoformat()) if key == 'all' else (
+            end - dt.timedelta(days=int(key[:-1]) - 1)).isoformat()
+        stop = end.isoformat()
+        selected = [r for r in rows if start <= r['date'] <= stop]
+        events = [r for r in clues if start <= r['date'] <= stop]
+        prep = sum(r['kind'] == 'prep' for r in events)
+        ship = sum(r['kind'] == 'ship' for r in events)
+        period = '全部记录里' if key == 'all' else RANGES[key]
+        objects, results, waiting = _objects(events, catalog, assigned, bets, lines, policy, start, stop, period)
+        hint = f'去掉这 {prep} 次查资料和准备，剩下 {ship} 次推进，落在 {results} 件事上。'
+        if not prep:
+            hint = f'没有准备记录，{ship} 次推进落在 {results} 件事上。' if ship else '还没有准备或推进记录。'
+        elif not ship:
+            hint = f'这 {prep} 次都是准备，还没有记录到实际推进。'
+        return dict(range=key, span={'from': start, 'to': stop, 'note': note},
+                    meta=dict(title='言镜 · 行动复盘', warnings=policy.warnings, agent_count=len({norm_agent(r['agent']) for r in selected if r['agent']}),
+                              message_count=len(selected), total_corpus_count=len(rows), data_latest_date=latest, blank_days=blank),
+                    headline=dict(total_actions=prep + ship, prep_count=prep, shipped_action_count=ship,
+                                  shipped_count=results, result_count=results, in_progress_count=waiting,
+                                  before_prefix=f'{period}，共记下', before_suffix='次准备与推进。',
+                                  after_prefix=f'{period}，真正做出结果的有', after_suffix='件。',
+                                  peel_button=f'去掉 {prep} 次准备' if prep else '只看结果',
+                                  peel_hint=hint),
+                    **objects)
+
+    keys = RANGES if include_offline_snapshots else [range_id]
+    views = {k: window(k) for k in keys}
+    samples = []
+    for r in reversed(rows):
+        if len(r['msg']) <= 400 and common.is_clean_utterance(r['msg']):
+            samples.append(r)
+        if len(samples) == 200:
+            break
+    data = dict(generated_at=dt.datetime.now().isoformat(timespec='seconds'),
+                ranges=[dict(id=k, label=v) for k, v in RANGES.items()], **views[range_id],
+                bets=bets, freezes=freezes, promises=promises,
+                letter=_letter(data_dir, policy, visible), ai_eyes=_eyes(data_dir, rows, policy, visible),
+                search_samples=samples, offline_snapshots=views if include_offline_snapshots else {})
+    if include_offline_snapshots:
+        views[range_id] = None
+    return policy.clean(data)
+
+
+def add_offline_writeback(data_dir, msg, topic='general', date=None, ref='页面补充'):
+    path = Path(data_dir) / 'user_writebacks.jsonl'
+    common.assert_not_in_skill_dir(path)
+    policy = Privacy(data_dir)
+    if not isinstance(msg, str) or not msg.strip():
+        raise ValueError('请写下实际发生的事。')
+    row = dict(id='wb-' + uuid.uuid4().hex, date=_day(date).isoformat(), source='desk',
+               topic=topic.strip() or 'general', msg=msg.strip(), ref=ref.strip() or '页面补充')
+    common.append_jsonl_atomic(path, row)
+    return policy.clean(row)
+
+
+def refute_claim(data_dir, claim_id, source_type='insight', evidence_title='', reason='', offline_fact='', today=None, op_id=''):
+    path = Path(data_dir) / 'profile/insights.jsonl'
+    common.assert_not_in_skill_dir(path)
+    policy = Privacy(data_dir)
+    day = _day(today)
+    reply = '；'.join(s.strip() for s in (reason, evidence_title, offline_fact) if s.strip()) or '这句说得不对。'
+    if not claim_id.strip():
+        raise ValueError('请选择要划掉的那句话。')
+    claim_id, reason, offline_fact = claim_id.strip(), reason.strip(), offline_fact.strip()
+    explicit_op = bool(op_id.strip())
+    op_id = op_id.strip() or 'dismiss-' + _key(json.dumps([claim_id, reason, offline_fact], ensure_ascii=False))
+    writebacks = Path(data_dir) / 'user_writebacks.jsonl'
+    common.assert_not_in_skill_dir(writebacks)
+    result = dict(id=claim_id, status='dismissed', reply=reply)
+    # 固定按补记、判断的顺序拿锁。先核对两份文件，再写补记，最后同步判断。
+    with common.file_lock(writebacks), common.file_lock(path):
+        records = common.read_source_ledger(writebacks, fail_fast=True)
+        if source_type == 'insight':
+            rows = common.read_ledger(path, fail_fast=True)
+            found = [row for row in rows if row.get('id') == claim_id]
+            if not found and claim_id.startswith('note-'):
+                source_type = 'note'
+            elif len(found) != 1:
+                raise ValueError('没找到这条发现，或编号重复，请刷新后再试。')
+        prior = next((r for r in records if r.get('kind') == 'claim_dismiss' and r.get('op_id') == op_id), None)
+        if prior:
+            if prior.get('target_claim_id') != claim_id:
+                raise ValueError('这次操作已经用于另一条判断，请刷新后再试。')
+            result.update(writeback=prior, reply=prior.get('reply') or prior.get('msg') or reply)
+        elif explicit_op or offline_fact or source_type != 'insight':
+            row = dict(id='wb-' + uuid.uuid4().hex, date=day.isoformat(), source='desk', topic='纠正',
+                       msg=offline_fact or reply, ref=f'页面更正：{claim_id} {evidence_title}'.strip(),
+                       kind='claim_dismiss', op_id=op_id, target_claim_id=claim_id, reply=reply)
+            records.append(row)
+            common.atomic_write_jsonl(writebacks, records)
+            result['writeback'] = row
+        if source_type == 'insight':
+            latest = next((r for r in reversed(records) if r.get('kind') == 'claim_dismiss'
+                           and r.get('target_claim_id') == claim_id), None)
+            if latest and prior:
+                reply = latest.get('reply') or latest.get('msg') or reply
+            update = dict(status='dismissed', reply=reply, user_reply=reply)
+            if any(found[0].get(k) != v for k, v in update.items()):
+                found[0].update(update)
+                common.atomic_write_jsonl(path, rows)
+    return policy.clean(result)

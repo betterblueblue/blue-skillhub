@@ -3,6 +3,8 @@ import json
 import re
 from pathlib import Path
 
+from _registry import norm_agent
+
 
 def ensure_layers_templates(data_dir, skill_dir):
     folder = Path(data_dir) / 'layers'
@@ -33,8 +35,97 @@ def load_redact_list(data_dir):
     try:
         data = json.loads((Path(data_dir) / 'layers/redact_list.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
-        return []
-    return list(dict.fromkeys(_terms(data)))
+        data = []
+    words = list(_terms(data))
+    plain = Path(data_dir) / 'privacy/redact.txt'
+    if plain.is_file():
+        for line in plain.read_text(encoding='utf-8-sig').splitlines():
+            word = line.strip()
+            if word and not word.startswith('#'):
+                words.append(word)
+    return list(dict.fromkeys(words))
+
+
+_MACHINE_FIELDS = frozenset('''id bet_id freeze_id claim_id target_claim_id op_id theme_id msg_id sid status mode kind
+    icon outcome source_type date deadline until settled_at created_at generated_at range overdue due ok error_code
+    left_id right_id archiveUrl eyesUrl exportUrl token role seq highlight theme updated_at wake_date quote_date
+    data_latest_date date_label from to emphasis _scope'''.split())
+HIDDEN_REPORT = '已启用来源排除，旧报告内容已暂隐，重新生成后展示'
+
+
+def normalize_path(value):
+    return re.sub(r'/+', '/', str(value or '').strip().casefold().replace('\\', '/')).strip('/')
+
+
+class Privacy:
+    def __init__(self, data_dir, warnings=None):
+        self.words = load_redact_list(data_dir)
+        self.warnings = warnings if warnings is not None else []
+        self.blocked_sessions = set()
+        path = Path(data_dir) / 'privacy/exclude.json'
+        rules = json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+        if not isinstance(rules, dict):
+            raise ValueError('请检查隐私排除清单，应按目录或工具名列出。')
+        for field in ('agents', 'dirs'):
+            values = rules.get(field, rules.get('exclude_' + field, []))
+            if not isinstance(values, list) or any(not isinstance(x, str) for x in values):
+                raise ValueError('隐私排除清单里每一项都要写成文字。')
+            if field == 'agents':
+                self.agents = {norm_agent(x) for x in values if x.strip()}
+            else:
+                self.dirs = {normalize_path(x) for x in values if x.strip()}
+                self.words.extend(x for x in values if x.strip())
+        self.restricted = bool(self.agents or self.dirs)
+        self.changed_at = path.stat().st_mtime_ns if self.restricted else 0
+
+    def index_sessions(self, rows):
+        # 有些回复没记项目名。只要用户原话来自排除目录，就不展示同一工具下的整场会话。
+        if self.dirs:
+            for row in rows:
+                if row.get('sid') and not self.allowed(row):
+                    self.blocked_sessions.add((norm_agent(str(row.get('agent') or '')), str(row['sid'])))
+
+    def allowed(self, row):
+        if self.agents and any(norm_agent(str(row.get(k) or '')) in self.agents for k in ('agent', 'source')):
+            return False
+        if self.dirs:
+            if self.blocked_sessions and (norm_agent(str(row.get('agent') or '')), str(row.get('sid'))) in self.blocked_sessions:
+                return False
+            for k in ('proj', 'cwd', 'project', 'dir', 'path', 'source_file'):
+                name = normalize_path(row.get(k))
+                if name and any('/' + d + '/' in '/' + name + '/' or
+                                '-' + d.replace('/', '-').replace(':', '-') + '-' in '-' + name + '-'
+                                for d in self.dirs):
+                    return False
+        return True
+
+    def report(self, path, visible=()):
+        if not path.is_file():
+            return ''
+        text = path.read_text(encoding='utf-8-sig', errors='replace')
+        if not text.strip() or not self.restricted:
+            return text
+        # 修改时间只能排除旧版，不能证明来源。新报告里的引文也必须能在可见原话里找到。
+        normalized = normalize_path(text)
+        quotes = re.findall(r'「([^」]+)」', text)
+        if (path.stat().st_mtime_ns <= self.changed_at or not quotes or
+                any(q not in visible for q in quotes) or
+                any(d.rsplit('/', 1)[-1] in normalized for d in self.dirs) or
+                any(a.replace('-', '') in re.sub(r'[\s_-]', '', normalized) for a in self.agents)):
+            if HIDDEN_REPORT not in self.warnings:
+                self.warnings.append(HIDDEN_REPORT)
+            return HIDDEN_REPORT
+        return text
+
+    def clean(self, data):
+        if isinstance(data, str):
+            return redact_text(data, self.words)
+        if isinstance(data, dict):
+            return {k: v if k in _MACHINE_FIELDS and not isinstance(v, (dict, list, tuple)) else self.clean(v)
+                    for k, v in data.items()}
+        if isinstance(data, (list, tuple)):
+            return [self.clean(v) for v in data if not isinstance(v, dict) or self.allowed(v)]
+        return data
 
 
 _PATTERNS = [re.compile(pattern, re.I) for pattern in (

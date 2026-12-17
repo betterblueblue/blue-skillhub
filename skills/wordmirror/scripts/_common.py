@@ -31,7 +31,15 @@ def _atomic_file(path):
             yield tmp
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.replace(tmp.name, target)
+        # Windows 上读者刚打开旧文件时，替换可能短暂被拒绝。
+        for attempt in range(12):
+            try:
+                os.replace(tmp.name, target)
+                break
+            except PermissionError as exc:
+                if os.name != 'nt' or getattr(exc, 'winerror', None) not in (None, 5, 32) or attempt == 11:
+                    raise
+                time.sleep(min(0.01 * (attempt + 1), 0.08))
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
@@ -85,7 +93,7 @@ def ledger_error(path, bad, detail):
     return ValueError(f'{path} {detail}（坏行数：{bad}）。账本不完整，无法保证排除旧事实，请先修复。')
 
 
-def read_ledger(path, *, validate=None, fail_fast=False, strict=True):
+def read_ledger(path, *, validate=None, fail_fast=False, strict=True, warnings=None, message_prefix=''):
     """账本每行必须是 UTF-8 JSON 对象。查询报告坏行总数，写入时遇错即停。"""
     path = Path(path)
     rows, bad, first = [], 0, ''
@@ -101,7 +109,10 @@ def read_ledger(path, *, validate=None, fail_fast=False, strict=True):
                     raise ValueError('不是 JSON 对象')
                 if validate:
                     validate(row)
-            except ValueError as exc:
+                if message_prefix:
+                    key = row.get('msg_id') or row.get('id')
+                    row['msg_id'] = str(key) if key not in (None, '') else f'{message_prefix}:{n}'
+            except (ValueError, RecursionError) as exc:
                 bad += 1
                 first = first or f'第{n}行有误：{exc}'
                 if fail_fast:
@@ -110,13 +121,33 @@ def read_ledger(path, *, validate=None, fail_fast=False, strict=True):
             rows.append(row)
     if bad and strict:
         raise ledger_error(path, bad, first)
+    if bad and warnings is not None:
+        warnings.append(f'{path.name} 有 {bad} 条记录格式不对，已跳过。')
     return rows
+
+
+def read_source_ledger(path, *, strict=True, warnings=None, message_prefix='', fail_fast=False):
+    """在筛选日期、主题和状态前逐行检查语料、写回和承诺。"""
+    path = Path(path)
+    promises = path.name == 'promises.jsonl'
+    fields = ('msg', 'id', 'text', 'proj') if promises else ('msg', 'id')
+
+    def validate(row):
+        for key in fields:
+            if key in row and not isinstance(row[key], str):
+                raise ValueError(f'{key} 必须是字符串。')
+        if promises and row.get('status') not in ('open', 'closed', 'dropped'):
+            raise ValueError('承诺 status 只能是 open、closed 或 dropped。')
+
+    return read_ledger(path, validate=validate, strict=strict, warnings=warnings, message_prefix=message_prefix,
+                       fail_fast=fail_fast)
 
 
 def append_jsonl_atomic(path, row, *, validate=None):
     assert_not_in_skill_dir(path)
     with file_lock(path):
-        rows = read_ledger(path, fail_fast=True)
+        rows = (read_source_ledger(path, fail_fast=True) if Path(path).name == 'user_writebacks.jsonl'
+                else read_ledger(path, fail_fast=True))
         if validate:
             validate(rows, row)
         rows.append(row)
@@ -141,14 +172,15 @@ def read_active_writebacks(data_dir):
     return active, replaced, bad + len(rows) - len(records)
 
 
-def read_all_promises(data_dir, project_dir=None, include_closed=False, *, strict=False):
+def read_all_promises(data_dir, project_dir=None, include_closed=False, *, strict=False, warnings=None):
     sources = [('global', Path(data_dir))]
     if project_dir and not is_inside_skill_dir(project_dir):
         sources.append(('project', Path(project_dir) / '.wordmirror'))
     result = []
     for scope, folder in sources:
         path = folder / 'promises.jsonl'
-        rows = read_ledger(path) if strict else read_jsonl(path)[0]
+        rows = (read_source_ledger(path, strict=strict, warnings=warnings)
+                if strict or warnings is not None else read_jsonl(path)[0])
         for row in rows:
             if isinstance(row, dict) and (include_closed or row.get('status') == 'open'):
                 result.append(dict(row, _scope=scope))

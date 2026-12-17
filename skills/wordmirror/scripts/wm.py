@@ -5,6 +5,7 @@
 不在这做编排。这里只留 AI 干不了、或必须保格式的命令：
 
 记账 / 写回（只走命令，保证格式对、坏行拦得住）：
+    python wm.py open [--port 0] [--no-browser]   打开仅本机可用的行动复盘
     python wm.py promise           看说过要做的事
     python wm.py promise add 要做的事 / promise done 关键词 / promise drop 关键词
     python wm.py wb add "事实" --topic 主题 [--agent 工具名] [--kind decision --reason 理由 --revisit 重开条件]  记下一条确认过的事
@@ -15,6 +16,10 @@
     python wm.py insight list [--all] / insight set <id> confirmed|dismissed|archived [--reply 回应]
     python wm.py corr add "纠正内容" --rule 以后怎么做   记一条确认过的 Agent 纠正
     python wm.py corr list         看纠正记录
+    python wm.py freeze add "名称" --mode pause|drop [--until YYYY-MM-DD] / list / wake <id> / drop <id>   停工单
+    python wm.py bet add "方向名" --deadline YYYY-MM-DD --win 过线条件 --stop 撤退条件 / list / settle <id> continue|pivot|drop --result 真实成绩单
+    python wm.py audit [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--theme 主题] [--json]   回看交卷和准备线索
+    python wm.py gate "新方向" [--keywords 词1,词2] [--months 12] [--json]   开工前查旧账
 
 按意思搜（向量，AI 现场算不了）：
     python wm.py vec build [--update] / vec query "问题" / vec status
@@ -612,12 +617,162 @@ def _records(cmd, args):
         _show_pack(result, opts.json)
 
 
+class _ActionParser(_Parser):
+    def error(self, message):
+        if 'YYYY-MM-DD' in message:
+            self.exit(2, '日期不对，请填写有效日期，格式为 YYYY-MM-DD。\n')
+        super().error(message)
+
+
+def _action_date(value):
+    if not valid_date(value):
+        raise argparse.ArgumentTypeError('YYYY-MM-DD')
+    return value
+
+
+def _action_parser(cmd):
+    parser = _ActionParser(prog='wm.py ' + cmd, allow_abbrev=False)
+    if cmd == 'audit':
+        parser.add_argument('--from', dest='start', type=_action_date)
+        parser.add_argument('--to', dest='end', type=_action_date)
+        parser.add_argument('--theme')
+    elif cmd == 'gate':
+        parser.add_argument('idea')
+        parser.add_argument('--keywords')
+        parser.add_argument('--months', type=int, default=12)
+    else:
+        sub = parser.add_subparsers(dest='action', required=True)
+        add = sub.add_parser('add', allow_abbrev=False)
+        add.add_argument('title')
+        add.add_argument('--theme', default='')
+        listing = sub.add_parser('list', allow_abbrev=False)
+        listing.add_argument('--all', action='store_true')
+        listing.add_argument('--json', action='store_true')
+        if cmd == 'freeze':
+            add.add_argument('--mode', choices=('pause', 'drop'), required=True)
+            add.add_argument('--until', type=_action_date)
+            add.add_argument('--reason', default='')
+            add.add_argument('--note', default='')
+            listing.add_argument('--due', type=_action_date)
+            for name in ('wake', 'drop'):
+                change = sub.add_parser(name, allow_abbrev=False)
+                change.add_argument('id')
+                change.add_argument('--reason', default='')
+        else:
+            add.add_argument('--deadline', type=_action_date, required=True)
+            add.add_argument('--win', required=True)
+            add.add_argument('--stop', required=True)
+            add.add_argument('--first-ship', default='')
+            settle = sub.add_parser('settle', allow_abbrev=False)
+            settle.add_argument('id')
+            settle.add_argument('outcome', choices=('continue', 'pivot', 'drop'))
+            settle.add_argument('--result', required=True)
+            settle.add_argument('--date', type=_action_date)
+        return parser
+    parser.add_argument('--json', action='store_true')
+    return parser
+
+
+def _show_action_row(row):
+    labels = {'paused': '已暂停', 'woken': '已解封', 'dropped': '已放弃', 'active': '待结算',
+              'continue': '继续', 'pivot': '换方向'}
+    parts = [row['id'], row['title'], labels[row['status']]]
+    if row.get('due'):
+        parts.append('已到解封日')
+    if row.get('overdue') and row['status'] == 'active':
+        parts.append('已超期')
+    if row.get('early_wake'):
+        parts.append('提前解封')
+    for key, label in [('until', '原定解封日'), ('deadline', '截止日'), ('reason', '理由'), ('note', '想法'),
+                       ('wake_reason', '变更原因'), ('win_criteria', '过线'), ('stop_criteria', '撤退'),
+                       ('first_ship', '第一次交卷'), ('result', '实际结果')]:
+        if row.get(key):
+            parts.append(label + '：' + str(row[key]))
+    print(' | '.join(parts))
+
+
+def _show_actions(result):
+    if isinstance(result, list):
+        if not result:
+            print('没有符合条件的记录。')
+        for row in result:
+            _show_action_row(row)
+        return
+    print(result['note'])
+    if 'total_messages' in result:
+        print('账本截至：', result['as_of'])
+        print('原话', result['total_messages'], '条，交卷线索', result['external_ship_count'],
+              '条，准备线索', result['internal_prep_count'], '条。')
+        for key, count in result['theme_attention'].items():
+            print('主题', key, '命中', count, '条。')
+        for month, rows in result['new_starts_by_month'].items():
+            for row in rows:
+                print(month, '新方向线索', row['msg_id'], row['msg'])
+    else:
+        print('准备新开：', result['idea'])
+        print('其他开工线索', result['other_starts_count'], '条，其他未完成承诺',
+              result['other_open_promises_count'], '条。')
+    for key, label in [('external_samples', '交卷'), ('internal_samples', '准备'), ('history_samples', '旧话')]:
+        for row in result.get(key, []):
+            print(label, row['date'], row['agent'], row['sid'], row['msg_id'], row['msg'])
+    for key in ('active_bets', 'paused_freezes', 'dropped_freezes'):
+        for row in result.get(key, []):
+            _show_action_row(row)
+    for row in result.get('promises', []):
+        print('未完成' if row['status'] == 'open' else '已放弃', row.get('text', ''))
+    if 'bet_command_template' in result:
+        print('决定开工的话，先填好这张验真卡：')
+        print(result['bet_command_template'])
+
+
+def _actions(cmd, args):
+    import _antiloop as actions
+    opts = _action_parser(cmd).parse_args(args)
+    if cmd == 'audit':
+        result = actions.build_audit_view(DATA, opts.start, opts.end, opts.theme, os.getcwd())
+    elif cmd == 'gate':
+        # 旧命令行还会单独列出“已放弃”的历史，不把它算进未完成承诺。
+        result = actions.build_gate_pack(DATA, opts.idea, opts.keywords, opts.months, os.getcwd(), include_dropped=True)
+    elif opts.action == 'list':
+        if cmd == 'freeze':
+            result = actions.list_freezes(DATA, opts.all, opts.due, strict=True)
+            if opts.due:
+                result = [r for r in result if r['due']]
+        else:
+            result = actions.list_bets(DATA, opts.all, strict=True)
+    elif cmd == 'freeze':
+        if opts.action == 'add':
+            row = actions.add_freeze(DATA, opts.title, opts.mode, opts.until or '', opts.reason, opts.theme, opts.note)
+        else:
+            status = 'woken' if opts.action == 'wake' else 'dropped'
+            row = actions.update_freeze_status(DATA, opts.id, status, opts.reason)
+        return _show_action_row(row)
+    elif opts.action == 'add':
+        return _show_action_row(actions.add_bet(DATA, opts.title, opts.deadline, opts.win, opts.stop,
+                                                opts.first_ship, opts.theme))
+    else:
+        return _show_action_row(actions.settle_bet(DATA, opts.id, opts.outcome, opts.result, opts.date))
+    if opts.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        _show_actions(result)
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
         return
     cmd = sys.argv[1]
-    if cmd in ('theme', 'review', 'insight'):
+    if cmd == 'open':
+        import _server
+        parser = _Parser(prog='wm.py open', description='在本机打开言镜行动复盘。', allow_abbrev=False)
+        parser.add_argument('--port', type=int, default=0, help='指定本机端口，默认自动选择空闲端口')
+        parser.add_argument('--no-browser', action='store_true', help='只显示地址，不自动打开浏览器')
+        opts = parser.parse_args(sys.argv[2:])
+        _server.serve(DATA, port=opts.port, open_browser=not opts.no_browser, project_dir=os.getcwd())
+    elif cmd in ('freeze', 'bet', 'audit', 'gate'):
+        _actions(cmd, sys.argv[2:])
+    elif cmd in ('theme', 'review', 'insight'):
         _records(cmd, sys.argv[2:])
     elif cmd == 'ctx':
         cmd_ctx(sys.argv[2:])

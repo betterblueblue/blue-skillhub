@@ -33,9 +33,15 @@ ingest_health.json          # 各工具采集体检报告（成功/失败/条数
 progress.json               # 初始化/更新断点记录
 chroma_index/               # 可选：本机向量索引
 
-# 账本与公开层
+# 账本与私人记录（含原话与个人安排，属于私人记录，不进 Git 仓库）
 promises.jsonl              # 全局承诺账本（走 wm.py promise）
 user_writebacks.jsonl       # 显式确认过的事实/更正（走 wm.py wb）
+themes.json                 # 成长主题定义（走 wm.py theme）
+theme_links.jsonl           # 主题归类 / 排除 / 暂不归类记录（走 wm.py theme）
+freeze_list.jsonl           # 封存停工单（走 wm.py freeze）
+bets.jsonl                  # 方向验真卡（走 wm.py bet）
+
+# 公开层与脱敏
 layers/public.md            # 可对外分享的公开层（默认需用户维护）
 layers/redact_list.json     # 私有脱敏词清单（绝不外传）
 
@@ -53,7 +59,7 @@ profile/mirror.md           # 历史兼容：旧版镜面精选；缺 eyes_scrip
 profile/eyes_script.json    # 沉浸页与首页回放的定制剧本（AI 群聊/聊天窗气泡/分区镜面/逐日高光）
 ```
 
-首次成功提取时会自动按 `assets/layers/` 的空白模板补全 `data/layers/public.md` 和 `data/layers/redact_list.json`；已有文件不会被覆盖。
+首次成功提取时会自动按 `assets/layers/` 的空白模板补全 `data/layers/public.md` 和 `data/layers/redact_list.json`；已有文件不会被覆盖。上面的 `promises.jsonl`、`user_writebacks.jsonl`、`themes.json`、`theme_links.jsonl`、`freeze_list.jsonl`、`bets.jsonl` 都含私人记录，不进 Git 仓库，也不要提交到代码仓库。
 
 ## 项目层承诺账本
 

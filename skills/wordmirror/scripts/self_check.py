@@ -89,8 +89,9 @@ check('旧六页前身残留', not hits6, '; '.join(sorted(set(hits6))[:5]) if h
 # ===== 2. 关键文件存在 =====
 missing_core = [f for f in [
     'SKILL.md', 'README.md', 'scripts/wm.py', 'scripts/render.py', 'scripts/check_quotes.py',
-    'scripts/_themes.py', 'scripts/vecsearch.py', 'scripts/extract_all.py', 'scripts/extract_ai.py',
+    'scripts/_antiloop.py', 'scripts/_themes.py', 'scripts/vecsearch.py', 'scripts/extract_all.py', 'scripts/extract_ai.py',
     'scripts/compute_stats.py', 'scripts/distill_materials.py', 'scripts/distill_insights.py',
+    'scripts/_desk.py', 'scripts/_server.py', 'assets/templates/press_desk.html',
 ] if not os.path.exists(f)]
 check('关键文件存在', not missing_core, '核心文件齐全' if not missing_core else '缺: ' + ', '.join(missing_core))
 
@@ -135,6 +136,8 @@ sk_struct = []
 required_refs = [
     'SKILL.md',
     'references/DESIGN.md',
+    'references/PRODUCT_GUIDE.md',
+    'references/new-idea-gate-protocol.md',
     'references/init-protocol.md',
     'references/ingest-protocol.md',
     'references/distill-report-protocol.md',
@@ -194,11 +197,14 @@ if not shutil.which('git') or not os.path.isdir(DATA):
     check(label, None, '找不到 git 或数据目录，跳过')
 else:
     try:
-        r = subprocess.run(['git', 'ls-files', '--', 'user_writebacks.jsonl'], cwd=DATA, **RUN)
+        private_files = ['user_writebacks.jsonl', 'themes.json', 'theme_links.jsonl',
+                         'freeze_list.jsonl', 'bets.jsonl']
+        r = subprocess.run(['git', 'ls-files', '--', *private_files], cwd=DATA, **RUN)
         if r.returncode != 0:
             check(label, None, '非 Git 仓库或查询失败，跳过：' + r.stderr.strip())
         else:
-            check(label, not r.stdout.strip(), '写回文件被 git 跟踪' if r.stdout.strip() else '未被跟踪')
+            tracked = r.stdout.splitlines()
+            check(label, not tracked, '写回文件被 git 跟踪：' + '、'.join(tracked) if tracked else '未被跟踪')
     except OSError as exc:
         check(label, None, 'git 不可用，跳过：' + str(exc))
 
@@ -295,16 +301,24 @@ for label, fname in (('证据底稿就位', 'evidence_brief.md'), ('首页短笺
         check(label, None, '还没数据，跳过')
 
 # ===== 12. 产物引文严格可追溯（check_quotes，含 eyes_script.json 与日期校验）=====
-cmd = [sys.executable, '-B', os.path.join(BASE, 'scripts/check_quotes.py')]
-if strict:
-    cmd.append('--strict')
+# 引文索引依赖字符串语料。先检查类型，坏行统一在第 16 项报告。
+corpus_error = None
 try:
-    r = subprocess.run(cmd, cwd=PROJECT, env=dict(os.environ, PYTHONIOENCODING='utf-8'), **RUN)
-    ok = True if not r.returncode else (None if not strict and r.returncode == 1 and not r.stderr else False)
-    check('产物引文可追溯', ok, '\n' + r.stdout + r.stderr)
-except (OSError, subprocess.SubprocessError) as exc:
-    check('产物引文可追溯', False, '\n'.join(str(s or '') for s in (
-        exc, getattr(exc, 'stdout', ''), getattr(exc, 'stderr', ''))))
+    common.read_source_ledger(_cdp)
+except (OSError, ValueError) as exc:
+    corpus_error = str(exc)
+    check('产物引文可追溯', False, '语料损坏，无法核对引文，详见账本行检查。')
+else:
+    cmd = [sys.executable, '-B', os.path.join(BASE, 'scripts/check_quotes.py')]
+    if strict:
+        cmd.append('--strict')
+    try:
+        r = subprocess.run(cmd, cwd=PROJECT, env=dict(os.environ, PYTHONIOENCODING='utf-8'), **RUN)
+        ok = True if not r.returncode else (None if not strict and r.returncode == 1 and not r.stderr else False)
+        check('产物引文可追溯', ok, '\n' + r.stdout + r.stderr)
+    except (OSError, subprocess.SubprocessError) as exc:
+        check('产物引文可追溯', False, '\n'.join(str(s or '') for s in (
+            exc, getattr(exc, 'stdout', ''), getattr(exc, 'stderr', ''))))
 
 # ===== 13. 04 发现每条至少两条带日期原话 =====
 np_ = os.path.join(DATA, 'profile', 'noticed.md')
@@ -376,8 +390,15 @@ if os.path.exists(tp):
     feed += ['timeline.md 阶段「%s」超过 12 字，回放大字会被压小' % c['name'] for c in chs if _w(c['name']) > 12]
 check('回放与名牌供料', True if not feed else None, '工具卡一卡一称呼、阶段带区间' if not feed else '；'.join(feed))
 
-# ===== 16. 账本合法性（promises / writebacks / insights）=====
-bad_led = []
+# ===== 16. 账本合法性 =====
+bad_led = [corpus_error] if corpus_error else []
+for name in ('freeze_list.jsonl', 'bets.jsonl'):
+    if os.path.exists(os.path.join(DATA, name)):
+        try:
+            import _antiloop
+            _antiloop.read_records(DATA, name)
+        except (ImportError, OSError, ValueError) as exc:
+            bad_led.append(str(exc))
 if any(os.path.exists(os.path.join(DATA, f)) for f in ('themes.json', 'theme_links.jsonl')):
     try:
         import _themes
@@ -408,33 +429,32 @@ except (OSError, ValueError) as exc:
     bad_led.append(str(exc))
 wb_ids, wb_sups = set(), []
 for name in ('promises.jsonl', 'user_writebacks.jsonl'):
-    p = os.path.join(DATA, name)
-    if not os.path.exists(p):
+    try:
+        records = common.read_source_ledger(os.path.join(DATA, name))
+    except (OSError, ValueError) as exc:
+        bad_led.append(str(exc))
         continue
-    for i, l in enumerate(open(p, encoding='utf-8'), 1):
-        l = l.strip()
-        if not l:
-            continue
-        try:
-            o = json.loads(l)
-            if name == 'user_writebacks.jsonl':
-                if o.get('id'):
-                    wb_ids.add(o['id'])
-                if o.get('supersedes'):
-                    ids = o['supersedes']
-                    wb_sups.extend(ids if isinstance(ids, list) else [ids])
-        except Exception:
-            bad_led.append('%s 第%d行不是合法JSON' % (name, i))
+    if name == 'user_writebacks.jsonl':
+        for row in records:
+            if row.get('id'):
+                wb_ids.add(row['id'])
+            ids = row.get('supersedes')
+            if ids:
+                wb_sups.extend(ids if isinstance(ids, list) else [ids])
 dangling = [s for s in wb_sups if not isinstance(s, str) or s not in wb_ids]
 if dangling:
     bad_led.append('supersedes 指向不存在的 id: %s' % dangling)
 check('账本行合法', not bad_led, '全部合法' if not bad_led else '；'.join(bad_led[:3]))
 
 # ===== 17. 浏览器全页加载（--web）=====
-if '--web' in sys.argv:
+if args.web:
+    pages = [p for p in ('desk.html', 'index.html', 'ai-eyes.html') if os.path.isfile(os.path.join(PROD, 'html', p))]
+    missing = [name for name in ('desk.html', 'index.html') if name not in pages]
+    if missing:
+        check('浏览器全页加载', False, '缺少网页：' + '、'.join(missing) + '，请先运行 python scripts/render.py all。')
+        finish()
     try:
         from playwright.sync_api import sync_playwright
-        pages = [p for p in ('index.html', 'ai-eyes.html') if os.path.exists(os.path.join(PROD, 'html', p))]
         errs = []
         with sync_playwright() as pw:
             b = pw.chromium.launch()
@@ -444,7 +464,10 @@ if '--web' in sys.argv:
                 pg.goto('file:///' + os.path.join(PROD, 'html', u).replace(BS, '/'))
                 pg.wait_for_timeout(400)
             b.close()
-        check('浏览器全页加载', not errs, '%d 页零JS错误' % len(pages) if not errs else str(errs[:2]))
+        detail = '%d 页零JS错误' % len(pages)
+        if len(pages) == 3:
+            detail += '（工作台正常，原有 2 页零JS错误）'
+        check('浏览器全页加载', not errs, detail if not errs else str(errs[:2]))
     except ImportError:
         check('浏览器全页加载', None, 'playwright 未装，跳过')
 else:

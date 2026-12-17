@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""言镜生成网页：把 data 里的内容变成两张零外联本地 HTML。
+"""言镜生成网页：把 data 里的内容变成离线网页。
 样式在 ../assets/templates/，数据在数据目录。
 
 用法：
-    python render.py read / all      # 统一单页（html/index.html）+ 沉浸故事页（html/ai-eyes.html）
+    python render.py all             # 工作台、文字档案和沉浸故事页
+    python render.py desk            # 仅生成工作台（html/desk.html）
     python render.py tracker         # 已并入统一页 03 节，只打印提示
     python render.py monthly         # 已并入统一页 06 节，只打印提示
 """
@@ -17,6 +18,8 @@ import random
 import re
 import sys
 import urllib.parse
+from contextvars import ContextVar
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as common
@@ -25,6 +28,31 @@ import _registry
 import wm  # 复用数据定位：wm.DATA / wm.PRODUCTS
 
 valid_date = common.valid_date
+
+# 请求可以来自不同的数据目录，不能临时改动 wm.DATA 或共用上一位读者的语料。
+_data = ContextVar('render_data')
+_project = ContextVar('render_project')
+_eye_cache = ContextVar('render_eye_cache', default=None)
+_privacy_filter = ContextVar('render_privacy_filter', default=None)
+
+
+def _data_dir():
+    return _data.get(wm.DATA)
+
+
+def build_archive_page(data_dir, project_dir=None, eyes=False, policy=None):
+    filters = _privacy_filter.set(policy)
+    root = _data.set(data_dir)
+    project = _project.set(project_dir)
+    cache = _eye_cache.set(None)
+    try:
+        return build_ai_eyes_page() if eyes else build_unified()
+    finally:
+        _privacy_filter.reset(filters)
+        _eye_cache.reset(cache)
+        _project.reset(project)
+        _data.reset(root)
+
 
 TPL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'templates')
 ASSETS = os.path.dirname(TPL)
@@ -38,17 +66,18 @@ def load_json(p):
 
 
 def load_jsonl(name):
-    return load_jsonl_path(os.path.join(wm.DATA, name))
+    return load_jsonl_path(os.path.join(_data_dir(), name))
 
 
 def load_jsonl_path(p):
     rows, _ = common.read_jsonl(p)
-    return rows
+    policy = _privacy_filter.get()
+    return [row for row in rows if isinstance(row, dict) and policy.allowed(row)] if policy else rows
 
 
 def _load_eyes_script():
     """读取 Agent 产出的沉浸页定制剧本 profile/eyes_script.json，缺失或损坏时静默回退为空字典。"""
-    p = os.path.join(wm.DATA, 'profile', 'eyes_script.json')
+    p = os.path.join(_data_dir(), 'profile', 'eyes_script.json')
     if not os.path.isfile(p):
         return {}
     try:
@@ -60,7 +89,8 @@ def _load_eyes_script():
 
 def render_unified(title, hero, body, rail, footnote=''):
     """v7 组装：单页壳。占位符 __HERO__ / __BODY__ / __RAIL__ / __FOOTNOTE__。"""
-    return (SHELL.replace('__TITLE__', H.escape(title))
+    return (SHELL.replace('<a class="nav-cta"', '<a href="desk.html">行动复盘</a><a class="nav-cta"', 1)
+                 .replace('__TITLE__', H.escape(title))
                  .replace('__HERO__', hero)
                  .replace('__BODY__', body)
                  .replace('__RAIL__', rail)
@@ -205,14 +235,16 @@ def render_markdown(md):
 
 def load_insights():
     """读照见定稿 insights.jsonl，容忍缺失/坏行。"""
-    p = os.path.join(wm.DATA, 'profile', 'insights.jsonl')
+    p = os.path.join(_data_dir(), 'profile', 'insights.jsonl')
     rows, _ = common.read_jsonl(p)
     return rows
 
 
 def load_visible_insights():
     """只取值得展示的发现：active 与 confirmed；用户否认的 dismissed 和 archived 不进网页。"""
-    return common.read_active_insights(wm.DATA)
+    rows = common.read_active_insights(_data_dir())
+    policy = _privacy_filter.get()
+    return policy.clean(rows) if policy else rows
 
 
 INSIGHT_TYPE = {
@@ -246,7 +278,7 @@ def insight_card(o):
 
 def _portrait_src():
     """画像头部数据来源条实时从 stats + 语料算，不抄散文里的手写旧数字。"""
-    ag_p = os.path.join(wm.DATA, 'stats_agents.json')
+    ag_p = os.path.join(_data_dir(), 'stats_agents.json')
     if not os.path.exists(ag_p):
         return None
     try:
@@ -274,7 +306,7 @@ def _portrait_src():
 def build_portrait():
     """01 你是谁 → 统一页 sec-portrait 节。"""
     sid, eyebrow, title, sub = SECTIONS[0]
-    p = os.path.join(wm.DATA, 'profile', 'portrait.md')
+    p = os.path.join(_data_dir(), 'profile', 'portrait.md')
     if not os.path.exists(p):
         print('01 节：你的情况还没整理出来，先生成诚实空态')
         content = '<div class="band"><p>还没初始化——说一句「初始化 wordmirror」，AI 会先探测、提取、再整理出你的回望报告。</p></div>'
@@ -446,7 +478,7 @@ def render_timeline(md):
 
 def build_wrapped():
     sid, eyebrow, title, sub = SECTIONS[5]
-    p = os.path.join(wm.DATA, 'profile', 'timeline.md')
+    p = os.path.join(_data_dir(), 'profile', 'timeline.md')
     if not os.path.exists(p):
         print('06 节：这几个月怎么过的还没整理出来，先生成诚实空态')
         content = '<div class="band"><p>这节的内容还没整理出来——说一句「更新报告」，AI 会按 distill-report-protocol 写好。</p></div>'
@@ -455,11 +487,18 @@ def build_wrapped():
     return section(sid, eyebrow, title, sub, render_timeline(md))
 
 
+def _report_text(p):
+    policy = _privacy_filter.get()
+    if policy and policy.restricted:
+        return policy.report(Path(p), {r['msg'] for r in _eyes_rows()})
+    return Path(p).read_text(encoding='utf-8', errors='replace') if os.path.isfile(p) else ''
+
+
 def _note_card():
-    p = os.path.join(wm.DATA, 'profile', 'note.md')
+    p = os.path.join(_data_dir(), 'profile', 'note.md')
     inner = ''
     if os.path.exists(p):
-        md = open(p, encoding='utf-8', errors='replace').read().strip()
+        md = _report_text(p).strip()
         if md:
             inner = render_markdown(md)
     if not inner:
@@ -468,7 +507,7 @@ def _note_card():
 
 
 def _unified_stats():
-    ag_p = os.path.join(wm.DATA, 'stats_agents.json')
+    ag_p = os.path.join(_data_dir(), 'stats_agents.json')
     ag = {}
     if os.path.exists(ag_p):
         try:
@@ -485,12 +524,12 @@ def _unified_stats():
     ins = load_visible_insights()
     # 04 页总发现数：兼顾 noticed.md 的点题条数和 insights.jsonl 里仍有效的条数
     n_noticed = 0
-    np_ = os.path.join(wm.DATA, 'profile', 'noticed.md')
+    np_ = os.path.join(_data_dir(), 'profile', 'noticed.md')
     if os.path.exists(np_):
         n_noticed = len(re.findall(r'^\*\*[^*\n]+', open(np_, encoding='utf-8', errors='replace').read(), re.M))
     n_ins = n_noticed + len(ins)
 
-    months_p = os.path.join(wm.DATA, 'materials_monthly.json')
+    months_p = os.path.join(_data_dir(), 'materials_monthly.json')
     span = ''
     if os.path.exists(months_p):
         try:
@@ -542,7 +581,7 @@ def _day_quote(msgs):
 
 def _story_chapters():
     """timeline.md 里「### 阶段名（YYYY-MM ~ YYYY-MM）」切首页回放大字。"""
-    p = os.path.join(wm.DATA, 'profile', 'timeline.md')
+    p = os.path.join(_data_dir(), 'profile', 'timeline.md')
     if not os.path.exists(p):
         return []
     out = []
@@ -649,7 +688,7 @@ def build_insights():
     sid, eyebrow, title, sub = SECTIONS[3]
     ins = load_visible_insights()
     body = ['<h3>这期读出来的</h3>']
-    np = os.path.join(wm.DATA, 'profile', 'noticed.md')
+    np = os.path.join(_data_dir(), 'profile', 'noticed.md')
     if os.path.exists(np):
         body.append(render_markdown(open(np, encoding='utf-8', errors='replace').read()))
     else:
@@ -817,7 +856,7 @@ def _agent_quote(date, quote, source=''):
 
 def _md_page(name, md_name, sec_index):
     sid, eyebrow, title, sub = SECTIONS[sec_index]
-    p = os.path.join(wm.DATA, 'profile', md_name)
+    p = os.path.join(_data_dir(), 'profile', md_name)
     if not os.path.exists(p):
         print('%s：还没整理出来，先生成诚实空态（见 references/distill-report-protocol.md）' % name)
         content = ('<div class="band"><p>这节的内容还没整理出来——要 AI 读完你的对话记录后写。'
@@ -829,11 +868,11 @@ def _md_page(name, md_name, sec_index):
 
 def build_lines():
     sid, eyebrow, title, sub = SECTIONS[1]
-    p = os.path.join(wm.DATA, 'profile', 'lines.md')
+    p = os.path.join(_data_dir(), 'profile', 'lines.md')
     if not os.path.exists(p):
         return _md_page('02 节', 'lines.md', 1)
-    md = open(p, encoding='utf-8', errors='replace').read()
-    return section(sid, eyebrow, title, sub, render_lines(md))
+    md = _report_text(p)
+    return section(sid, eyebrow, title, sub, md if md == _privacy.HIDDEN_REPORT else render_lines(md))
 
 
 def render_lines(md):
@@ -904,16 +943,18 @@ def _tool_md_quotes(ai_eyes_md):
 
 def build_ai_eyes():
     sid, eyebrow, title, sub = SECTIONS[4]
-    p = os.path.join(wm.DATA, 'profile', 'ai-eyes.md')
+    p = os.path.join(_data_dir(), 'profile', 'ai-eyes.md')
     if not os.path.exists(p):
         return _md_page('05 节', 'ai-eyes.md', 4)
-    md = open(p, encoding='utf-8', errors='replace').read()
+    md = _report_text(p)
+    if md == _privacy.HIDDEN_REPORT:
+        return section(sid, eyebrow, title, sub, md)
     body = []
     if _eyes_rows():
         body.append('<div class="band"><p>这一节还有个能动起来的版本：起雾镜、AI 群聊、并排聊天窗和软木线索墙都在里面。'
                     '<a href="ai-eyes.html"><strong>打开沉浸版 →</strong></a></p></div>')
 
-    ag_p = os.path.join(wm.DATA, 'stats_agents.json')
+    ag_p = os.path.join(_data_dir(), 'stats_agents.json')
     if os.path.exists(ag_p):
         try:
             ag = load_json(ag_p)
@@ -1062,18 +1103,16 @@ def _render_ai_section(sec_text, kind='single'):
 
 # ---------- 沉浸页（products/html/ai-eyes.html） ----------
 
-_EYES_ROWS = None
-
-
 def _eyes_rows():
-    global _EYES_ROWS
-    if _EYES_ROWS is None:
-        _EYES_ROWS = []
+    rows = _eye_cache.get()
+    if rows is None:
+        rows = []
         for o in load_jsonl('corpus_dedup.jsonl'):
             o['msg'] = (o.get('msg') or '').strip()
             if o['msg'] and valid_date(o.get('date')):
-                _EYES_ROWS.append(o)
-    return _EYES_ROWS
+                rows.append(o)
+        _eye_cache.set(rows)
+    return rows
 
 
 _ASK = re.compile(r'^(帮我|帮忙|先|跑|提交|推送|改|看看|看下|检查|修|写|加|删|部署|测|生成|整理|查|更新|优化|重构)')
@@ -1160,7 +1199,7 @@ def _redact_eyes_value(value, redact_list, key=None):
 def _eyes_phrases(rows, n=12, keep_filler=False):
     """口头禅：keep_filler=False 时优先融合 stats_fingerprint.json 的个人高频表达（不再漏掉长句口头禅）。"""
     if not keep_filler:
-        fp_p = os.path.join(wm.DATA, 'stats_fingerprint.json')
+        fp_p = os.path.join(_data_dir(), 'stats_fingerprint.json')
         if os.path.isfile(fp_p):
             try:
                 fp = load_json(fp_p)
@@ -1260,7 +1299,7 @@ def _eyes_curated_mirror(script, redact_list=None):
             zones[z].append(row)
     if all_items:
         return all_items, zones
-    p = os.path.join(wm.DATA, 'profile', 'mirror.md')
+    p = os.path.join(_data_dir(), 'profile', 'mirror.md')
     if os.path.exists(p):
         md = open(p, encoding='utf-8', errors='replace').read()
         items = [{'t': _privacy.redact_text(q, redact_list) if redact_list else q, 'd': d, 'a': AGENT_NAMES.get(a, a)}
@@ -1348,10 +1387,11 @@ def _eyes_agents(rows, ai_eyes_md, script, redact_list=None, blocked=None):
     return out
 
 
-def _eyes_lines():
+def _eyes_lines(data_dir=None, *, md=None):
     """profile/lines.md → 线索墙：兼容 `·`、`-`、`—`、括号等所有状态标题写法。"""
-    p = os.path.join(wm.DATA, 'profile', 'lines.md')
-    md = open(p, encoding='utf-8', errors='replace').read() if os.path.exists(p) else ''
+    p = os.path.join(data_dir or _data_dir(), 'profile', 'lines.md')
+    if md is None:
+        md = _report_text(p)
     out = []
     for sec in re.split(r'\n(?=##+ )', md):
         first = sec.splitlines()[0].strip() if sec.strip() else ''
@@ -1403,11 +1443,12 @@ def build_ai_eyes_page():
     tpl_p = os.path.join(TPL, 'ai_eyes.html')
     if not rows or not os.path.exists(tpl_p):
         return None
-    redact_list = _privacy.load_redact_list(wm.DATA)
+    redact_list = _privacy.load_redact_list(_data_dir())
     blocked = _unsafe_short_texts(rows, redact_list)
-    ap = os.path.join(wm.DATA, 'profile', 'ai-eyes.md')
-    ai_eyes_md = open(ap, encoding='utf-8', errors='replace').read() if os.path.exists(ap) else ''
-    script = _load_eyes_script()
+    ap = os.path.join(_data_dir(), 'profile', 'ai-eyes.md')
+    ai_eyes_md = _report_text(ap)
+    policy = _privacy_filter.get()
+    script = {} if policy and policy.restricted else _load_eyes_script()
     curated, mirror_zones = _eyes_curated_mirror(script, redact_list)
     raw_group_chat = script.get('group_chat') if isinstance(script.get('group_chat'), list) else []
     group_chat = _sanitize_group_chat(raw_group_chat, redact_list)
@@ -1453,7 +1494,10 @@ def write_lines_index():
 def _promises_all_layers():
     """全局层 + 项目层承诺账本；在 skill 安装包目录执行时不把技能目录当项目层。"""
     rows = []
-    for o in common.read_all_promises(wm.DATA, os.getcwd(), include_closed=True):
+    policy = _privacy_filter.get()
+    for o in common.read_all_promises(_data_dir(), _project.get(os.getcwd()), include_closed=True):
+        if policy and not policy.allowed(o):
+            continue
         row = dict(o)
         row['_ledger'] = '项目账本' if row.get('_scope') == 'project' else '全局账本'
         rows.append(row)
@@ -1503,8 +1547,35 @@ def build_tracker():
     return section(sid, eyebrow, title, sub, '\n'.join(body))
 
 
+def build_desk_page(data_dir=None, range_id='30d', project_dir=None, *, live=False, token='', standalone=False):
+    import _desk
+    template = Path(TPL) / 'press_desk.html'
+    if not template.is_file():
+        return None
+    if data_dir is None:
+        data_dir = wm.DATA
+        project_dir = project_dir or os.getcwd()
+    payload = _desk.build_desk_payload(data_dir, range_id, project_dir, include_offline_snapshots=not live)
+    def sibling(name):
+        return name if not standalone and (Path(data_dir).parent / 'products/html' / name).is_file() else ''
+
+    runtime = dict(mode='live' if live else 'static', token=token if live else '',
+                   archiveUrl='/archive' if live else sibling('index.html'), eyesUrl='/eyes' if live else sibling('ai-eyes.html'),
+                   exportUrl='/api/export' if live else '')
+    values = {'DATA': payload, 'RUNTIME': runtime}
+
+    def inject(match):
+        # 一次替换两个位置，原话里的占位符和结束标签都不会变成脚本。
+        raw = json.dumps(values[match[1]], ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        return raw.replace('<', r'\u003c').replace('>', r'\u003e').replace('&', r'\u0026')
+
+    page = re.sub(r'/\*__DESK_(DATA|RUNTIME)__\*/null', inject, template.read_text(encoding='utf-8'))
+    return 'html/desk.html', page
+
+
 def write_out(rel, content):
     p = os.path.join(wm.PRODUCTS, rel)
+    common.assert_not_in_skill_dir(p)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     # 临时文件写完再原子替换，渲染中途异常不会破坏上次生成的完整网页
     with common._atomic_file(p) as f:
@@ -1517,10 +1588,23 @@ def main():
     if cmd in ('tracker', 'monthly'):
         print('已并入统一单页（html/index.html）：%s 内容分别见 03 节 / 06 节。直接跑 python render.py all。' % cmd)
         return
-    jobs = [build_unified(), build_ai_eyes_page()]
-    for j in jobs:
-        if j:
-            write_out(*j)
+    if cmd == 'desk':
+        page = build_desk_page()
+        if page:
+            write_out(*page)
+        return
+    policy = _privacy.Privacy(wm.DATA)
+    if policy.restricted:
+        policy.index_sessions(common.read_ledger(Path(wm.DATA) / 'corpus_dedup.jsonl', strict=False))
+        _privacy_filter.set(policy)
+    for job in (build_unified, build_ai_eyes_page):
+        page = job()
+        if page:
+            write_out(*page)
+    if cmd == 'all':
+        page = build_desk_page()
+        if page:
+            write_out(*page)
     write_lines_index()
 
 

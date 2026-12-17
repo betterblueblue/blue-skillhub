@@ -118,9 +118,10 @@ def _check_link(row, known):
             raise ValueError(f'找不到主题「{key}」。')
 
 
-def load_theme_links(data_dir, strict=False):
+def load_theme_links(data_dir, strict=False, *, known=None):
     path = Path(data_dir) / 'theme_links.jsonl'
-    known = {r['id'] for r in load_themes(data_dir, strict)}
+    if known is None:
+        known = {r['id'] for r in load_themes(data_dir, strict)}
     seen = set()
 
     def validate(row):
@@ -136,9 +137,9 @@ def append_theme_link(data_dir, action, target_type, target_id, themes=None, age
     path = _writable(data_dir, 'theme_links.jsonl')
     agent = norm_agent(agent)
     if target_type == 'sid' and not agent:
-        corpus, _ = common.read_jsonl(Path(data_dir) / 'corpus_dedup.jsonl')
-        agents = {norm_agent(r.get('agent')) for r in corpus
-                  if isinstance(r, dict) and str(r.get('sid')) == target_id} - {''}
+        corpus = common.read_source_ledger(Path(data_dir) / 'corpus_dedup.jsonl')
+        agents = {norm_agent(str(r.get('agent') or '')) for r in corpus
+                  if str(r.get('sid')) == target_id} - {''}
         if len(agents) > 1:
             raise ValueError('多个工具有同名会话，请补 --agent：' + '、'.join(sorted(agents)))
         agent = next(iter(agents), '')
@@ -163,7 +164,7 @@ def _corpus(data_dir):
     path = Path(data_dir) / 'corpus_dedup.jsonl'
     if not path.exists():
         path = path.with_name('corpus_all.jsonl')
-    rows, _ = common.read_jsonl(path)
+    rows = common.read_source_ledger(path)
     keys = ('msg_id', 'date', 'agent', 'sid', 'proj', 'msg')
     return sorted(({k: str(r.get(k) or '') for k in keys} for r in rows
                    if isinstance(r, dict) and common.valid_date(r.get('date'))
@@ -201,7 +202,7 @@ def _related_insight(row, theme):
 
 
 def _history(data_dir, theme=None):
-    old = common.read_ledger(Path(data_dir) / 'user_writebacks.jsonl')
+    old = common.read_source_ledger(Path(data_dir) / 'user_writebacks.jsonl')
     active, replaced = common.active_writebacks(old)
     insights = common.read_ledger(Path(data_dir) / 'profile/insights.jsonl')
     dismissed = [r for r in insights if r.get('status') == 'dismissed']
@@ -223,12 +224,12 @@ def _range(start, end):
         raise ValueError('开始日期不能晚于结束日期。')
 
 
-def _view(data_dir, theme_id, date_from, date_to, project_dir, corpus):
-    _range(date_from, date_to)
-    theme = _find(load_themes(data_dir, True), theme_id)
+def classify_messages(theme, links, corpus):
+    """只匹配指定主题，沿用传入语料的顺序和筛选范围。"""
+    theme_id = theme['id']
     # 每个主题单独合并。工具名限定适用范围，未指定工具时通用。
     states = {}
-    for n, link in enumerate(load_theme_links(data_dir, True)):
+    for n, link in enumerate(links):
         key = (link['target_type'], link['target_id'], link['agent'])
         if link['action'] == 'skip':
             if key in states and states[key][1]['action'] == 'exclude':
@@ -236,26 +237,36 @@ def _view(data_dir, theme_id, date_from, date_to, project_dir, corpus):
         elif theme_id not in link['themes']:
             continue
         states[key] = (n, link)
-    confirmed, candidates = [], []
-    excluded = skipped = 0
     for row in corpus:
-        if not (date_from or '') <= row['date'] <= (date_to or '9999-12-31'):
-            continue
         agent = norm_agent(row['agent'])
         # 先看具体消息，再看整场会话；同一级取最后一次操作。
         for kind, key in (('msg', row['msg_id']), ('sid', row['sid'])):
             _, link = max((states.get((kind, key, a), (-1, None)) for a in ('', agent)), key=lambda p: p[0])
             if link:
-                if link['action'] == 'link':
-                    confirmed.append(dict(row, link_note=link['note']))
-                elif link['action'] == 'exclude':
-                    excluded += 1
-                else:
-                    skipped += 1
+                yield link['action'], row, link['note']
                 break
         else:
             if _matches(row, theme):
-                candidates.append(row)
+                yield 'candidate', row, ''
+
+
+def _view(data_dir, theme_id, date_from, date_to, project_dir, corpus):
+    _range(date_from, date_to)
+    catalog = load_themes(data_dir, True)
+    theme = _find(catalog, theme_id)
+    links = load_theme_links(data_dir, True, known={t['id'] for t in catalog})
+    window = (r for r in corpus if (date_from or '') <= r['date'] <= (date_to or '9999-12-31'))
+    confirmed, candidates = [], []
+    excluded = skipped = 0
+    for action, row, note in classify_messages(theme, links, window):
+        if action == 'link':
+            confirmed.append(dict(row, link_note=note))
+        elif action == 'exclude':
+            excluded += 1
+        elif action == 'skip':
+            skipped += 1
+        else:
+            candidates.append(row)
     wb, blocked = _history(data_dir, theme)
     def in_range(row):
         return not (date_from or date_to) or (common.valid_date(_event_date(row)) and
