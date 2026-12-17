@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{{CSP}}">
+<title>行动复盘 · 言镜</title>
+<style>{{STYLE}}</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+ <path id="boxes" d="M65 94H72V101H65ZM103 94H110V101H103ZM141 94H148V101H141ZM78 98H93M115 98H130M154 98H169"/>
+ <pattern id="hatch" patternUnits="userSpaceOnUse" width="3.3" height="3.3" patternTransform="rotate(32)"><path d="M1 0V4" stroke="#1440DB" stroke-width="1.3"/></pattern>
+ <pattern id="dots" patternUnits="userSpaceOnUse" width="3.4" height="3.4" patternTransform="rotate(22.5)"><circle cx="1.7" cy="1.7" r="1.05" fill="#1440DB"/></pattern>
+ <pattern id="mesh" patternUnits="userSpaceOnUse" width="3" height="3" patternTransform="rotate(-25)"><circle cx="1.5" cy="1.5" r=".72" fill="#FBF7EE"/></pattern>
+ <pattern id="lines" width="20" height="8" patternUnits="userSpaceOnUse"><path d="M0 7.5H20" stroke="#1440DB" opacity=".38" stroke-width=".6"/></pattern>
+ <symbol id="circle" viewBox="0 0 110 76" preserveAspectRatio="none"><path d="M88 9C58-2 6 10 4 38S61 79 94 56C124 34 99 1 54 5Q23 8 12 25M75 69Q98 63 105 49" stroke="currentColor" stroke-width="3.5" fill="none" stroke-linecap="round"/></symbol>
+ <symbol id="registration" viewBox="0 0 20 20"><path d="M0 10H20M10 0V20" stroke="currentColor"/><circle cx="10" cy="10" r="5.5" fill="none" stroke="currentColor"/></symbol>
+ <symbol id="crop" viewBox="0 0 20 20"><path d="M0 8H20M8 0V20" stroke="currentColor"/></symbol>
+ <linearGradient id="wire" x2="1" y2=".3"><stop stop-color="#778bb8"/><stop offset=".2" stop-color="#fff"/><stop offset=".52" stop-color="#809aca"/><stop offset=".78" stop-color="#f8fcff"/><stop offset="1" stop-color="#8095b7"/></linearGradient>
+ <linearGradient id="lacquer" x2="0" y2="1"><stop stop-color="#3864dc"/><stop offset=".16" stop-color="#092784"/><stop offset=".77" stop-color="#143bb8"/><stop offset="1" stop-color="#071b61"/></linearGradient>
+ <symbol id="binder" viewBox="0 0 72 75">
+  <path id="wireback" d="M13 43L11 14C10-2 61-2 60 14L57 43" fill="none"/><use href="#wireback" stroke="#091840" stroke-width="5"/><use href="#wireback" stroke="url(#wire)" stroke-width="3"/>
+  <path d="M2 35L6 30H66L70 35V62L67 65H5L2 62Z" fill="url(#lacquer)" stroke="#081548" stroke-width="1.4"/><path fill="url(#mesh)" opacity=".28" d="M4 36H68V45H4Z"/>
+  <path d="M4 34H68M5 61H67" stroke="#718fe9"/><path d="M3 37H14M58 37H69" stroke="#091944" stroke-width="6"/>
+  <path id="wirefront" d="M8 37H16L23 47L20 60C18 76 53 76 52 60L49 47L56 37H64" fill="none"/><use href="#wirefront" stroke="#071437" stroke-width="5.5" y="1"/><use href="#wirefront" stroke="url(#wire)" stroke-width="3.5"/><path d="M7 36H16L23 46M20 62Q22 70 34 71M49 47L56 36H64" fill="none" stroke="#fff" stroke-width="1.2"/>
+ </symbol>
+ <symbol id="spool" viewBox="-20 -20 40 40"><circle r="19" fill="#121D3A"/><circle r="16" fill="url(#mesh)"/><circle r="13" fill="#FBF7EE" stroke="#1440DB"/><circle r="9" fill="#121D3A" stroke="#FBF7EE" stroke-width="5" stroke-dasharray="5 5"/></symbol>
+ <symbol id="ear" viewBox="0 0 76 100">
+  <g stroke="#121D3A" stroke-linejoin="round"><rect x="22" y="2" width="43" height="95" rx="20" fill="#1440DB"/><rect x="20" y="2" width="43" height="95" rx="20" fill="#121D3A"/><rect x="24" y="6" width="35" height="87" rx="15" fill="#1440DB"/><rect x="24" y="6" width="35" height="87" rx="15" fill="url(#mesh)"/>
+  <ellipse cx="52" cy="50" rx="16" ry="42" fill="#121D3A"/><ellipse cx="53" cy="50" rx="14" ry="40" fill="none" stroke="#D3DEF4" stroke-dasharray="2 3"/><ellipse cx="55" cy="50" rx="7" ry="25" fill="#0B1F52" stroke="#1440DB"/>
+  <path d="M32 9C-5 11-5 88 32 91Z" fill="#FBF7EE" stroke-width="2"/><path d="M32 9C-5 11-5 88 32 91Z" fill="url(#dots)"/><ellipse cx="19" cy="50" rx="14" ry="32" fill="#1440DB"/><ellipse cx="17" cy="50" rx="11" ry="27" fill="none" stroke="#FBF7EE"/><path d="M11 46L16 39V59L11 54Z" fill="#FBF7EE" stroke="none"/><path d="M19 43Q24 50 19 57" fill="none" stroke="#FBF7EE"/></g>
+ </symbol>
+</defs></svg>
+<a class="skip" href="#desk">跳到正文</a>
+<header><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M3 5H16V28L3 32ZM33 5H20V28L33 32Z"/><path stroke="#E8921A" d="M7 11H12M7 16H12M7 21H12M24 11H29M24 16H29M24 21H29"/></svg><b>言镜</b><span id="subtitle">行动复盘</span></div>
+<div id="mode" role="tablist" aria-label="切换模式"><button role="tab" id="workTab" aria-controls="work" data-act="work" aria-selected="true">行动</button><button role="tab" id="mirrorTab" aria-controls="mirror" tabindex="-1" data-act="mirror" aria-selected="false">复盘</button></div>
+<nav aria-label="查找和更新"><button data-act="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg>搜原话 <kbd>/</kbd></button><button class="sync" data-act="sync"><b>手动更新</b><small id="stamp">仅手动同步</small></button></nav></header>
+<div class="readonly" hidden></div>
+<main id="desk" tabindex="-1">
+<svg class="crop" aria-hidden="true"><use href="#crop"/></svg><svg class="crop bottom" aria-hidden="true"><use href="#crop"/></svg>
+<svg class="proof" aria-hidden="true" viewBox="0 0 112 16"><path fill="#121D3A" d="M1 2H16V14H1Z"/><path fill="#1440DB" d="M17 2H32V14H17Z"/><path fill="url(#dots)" d="M33 2H48V14H33Z"/><path fill="#E8921A" d="M49 2H56V14H49Z"/><path stroke="#1440DB" d="M63 3H86M63 7H86M63 11H86"/><use href="#registration" x="93" width="16" height="16" color="#1440DB"/></svg>
+<svg class="binder" viewBox="0 0 72 75" aria-hidden="true"><use href="#binder"/></svg>
+<div id="work" role="tabpanel" aria-labelledby="workTab">
+<div class="meta"><h1 aria-live="polite"><span id="lead"></span> <span class="number"><span id="num"></span><svg viewBox="0 0 110 76" aria-hidden="true"><use href="#circle"/></svg></span> <span id="unit"></span></h1><div class="period"><b></b><div></div><small></small></div></div>
+<section class="stage" aria-label="行动记录">
+<div class="under" inert></div>
+<div id="film"><div class="vellum">
+<svg class="reg"><use href="#registration"/></svg><svg class="reg"><use href="#registration"/></svg><svg class="reg"><use href="#registration"/></svg>
+<svg class="reg"><use href="#registration"/></svg>
+<div id="words"></div>
+<svg class="scribble" style="width:6%;left:30%;top:9%" viewBox="0 0 80 53" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 42C19 10 42 6 73 19M56 4L75 19L51 26"/></svg>
+<svg class="scribble star" style="width:4.5%;left:53%;top:43.5%" viewBox="0 0 52 54" fill="none" stroke="currentColor" stroke-width="3.3" stroke-linecap="round"><path d="M14 6L37 47M3 28L49 20M12 46L39 3"/></svg>
+<div class="peelCue">揭开准备看结果<svg viewBox="0 0 74 38" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9Q37 40 70 10M50 10L71 9L63 28"/></svg></div>
+</div><button class="turn" aria-label="揭开准备看结果"></button><div class="fold"></div></div>
+</section>
+<div class="footer"><button class="restore" id="restore" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11L8 6M3 11L8 16M3 11H15A6 6 0 1 1 15 23"/></svg><span>盖回描图纸</span></button><button class="primary" id="action"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 4H25V15L15 25H3ZM15 25V15H25M8 10H19"/></svg><span></span></button><p class="hint" aria-live="polite"></p></div>
+<div class="tools"></div></div><div id="mirror" role="tabpanel" aria-labelledby="mirrorTab" hidden></div></main>
+<div id="tip" hidden></div><div id="toast" role="status"></div>
+<template id="ring"><svg class="mark" viewBox="0 0 420 80" preserveAspectRatio="none"><path d="M345 9C243 -4 12 5 6 38S284 85 376 62C459 41 390 2 293 6Q153 -1 63 15" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none"/></svg></template>
+<template id="line"><svg class="mark" viewBox="0 0 300 60" preserveAspectRatio="none"><path d="M9 54Q154 46 294 52L180 56L221 53" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></template>
+<script>
+'use strict';
+const DESK_RUNTIME = {{RUNTIME}};
+const DESK_DATA = {{DATA}};
+{{SCRIPT}}
+</script></body></html>

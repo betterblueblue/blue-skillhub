@@ -17,6 +17,7 @@ from _registry import norm_agent
 
 
 RANGES = {'30d': '最近 30 天', '90d': '最近 90 天', 'all': '全部'}
+WINDOWS = {'7d': '最近 7 天', '30d': '最近 30 天', 'month': '本月', '90d': '最近 90 天', 'year': '今年', 'all': '全部'}
 _FIELDS = ('msg_id', 'date', 'agent', 'sid', 'proj', 'msg')
 
 
@@ -56,21 +57,30 @@ def _dated(rows, name, policy, fields=('date',)):
         policy.warnings.append(f'{name} 有 {bad} 条记录日期不对，已跳过。')
 
 
-def _corpus(data_dir, policy, replies=False):
+def _corpus(data_dir, policy, replies=False, *, context=False):
     name = 'ai_messages.jsonl' if replies else 'corpus_dedup.jsonl'
-    rows = common.read_ledger(Path(data_dir) / name, strict=False, warnings=policy.warnings,
+    path = Path(data_dir) / name if replies else common.corpus_path(data_dir)
+    rows = common.read_ledger(path, strict=False, warnings=policy.warnings,
                               message_prefix='ai-line' if replies else 'line')
     if not replies:
         policy.index_sessions(rows)
     seen = set()
-    for r in _dated(rows, name, policy):
+    valid = _dated(rows, name, policy)
+    if not replies and path.name != name:
+        valid = common.unique_messages((r for r in valid if isinstance(r.get('msg'), str) and
+                                        r.get('role', 'user') in ('user', 'u', 'human')), {})
+    for r in valid:
         if r['msg_id'] in seen or not isinstance(r.get('msg'), str) or not r['msg'].strip():
             continue
         if not replies and (r.get('role', 'user') not in ('user', 'u', 'human') or common.is_agent_dispatch(r['msg'])):
             continue
         seen.add(r['msg_id'])
         row = {k: str(r.get(k) or '') for k in _FIELDS}
-        row.update(role='assistant' if replies else 'user', seq=r.get('seq'))
+        row.update(role='assistant' if replies else 'user', seq=r.get('seq'),
+                   agent=row['agent'] or str(r.get('source') or ''), proj=row['proj'] or str(r.get('project') or ''),
+                   sid=row['sid'] or str(r.get('session_id') or ''))
+        if context or getattr(policy, 'keep_order', False):
+            row.update(ts=r.get('ts'), msg_fp=r.get('msg_fp'))
         yield row
 
 
@@ -83,6 +93,41 @@ def search_corpus(data_dir, query='', agent='', limit=40, *, warnings=None):
     return policy.clean(rows[:max(1, min(int(limit), 200))])
 
 
+def context_sessions(data_dir, policy, sid='', agent='', msg_id=''):
+    """两种查询都先排除不可见会话，再按原编号、别名、指纹依次找原话。"""
+    sessions = defaultdict(list)
+    agent = norm_agent(agent)
+    for replies in (False, True):
+        for row in _corpus(data_dir, policy, replies, context=True):
+            tool = norm_agent(row['agent'])
+            if (not sid or row['sid'] == sid) and (not agent or agent == tool):
+                sessions[tool, row['sid']].append(row)
+    if msg_id:
+        def find(target, fingerprint=False):
+            for key, rows in sessions.items():
+                for row in rows:
+                    value = common.message_fingerprint(row) if fingerprint else row['msg_id']
+                    if value == target:
+                        return key, row['msg_id']
+
+        hit = find(msg_id)
+        if not hit:
+            resolved = common.resolve_msg_id(Path(data_dir).parent, msg_id)
+            if resolved != msg_id:
+                hit = find(resolved)
+            if not hit and resolved.startswith('fp_'):
+                hit = find(resolved, fingerprint=True)
+        if hit:
+            key, msg_id = hit
+            sessions = {key: sessions[key]}
+        else:
+            msg_id = ''
+    for rows in sessions.values():
+        for row in rows:
+            del row['ts'], row['msg_fp']
+    return sessions, msg_id
+
+
 def fetch_context(data_dir, sid='', date='', agent='', msg_id='', around=10, *, warnings=None):
     if isinstance(msg_id, int):  # 旧调用的第五个位置参数是前后条数。
         around, msg_id = msg_id, ''
@@ -91,18 +136,12 @@ def fetch_context(data_dir, sid='', date='', agent='', msg_id='', around=10, *, 
     if date and not msg_id:
         _day(date)
     policy = Privacy(data_dir, warnings)
-    agent = norm_agent(agent)
     width = max(0, min(int(around), 50))
-    sessions = defaultdict(list)
-    for replies in (False, True):
-        for row in _corpus(data_dir, policy, replies):
-            tool = norm_agent(row['agent'])
-            if (not sid or row['sid'] == sid) and (not agent or agent == tool):
-                sessions[tool, row['sid']].append(row)
+    sessions, hit = context_sessions(data_dir, policy, sid, agent, msg_id)
+    if msg_id and not hit:
+        return []
     result = []
     for rows in sessions.values():
-        if msg_id and not any(r['msg_id'] == msg_id for r in rows):
-            continue
         ordered = all(re.fullmatch(r'[0-9]{1,18}', str(r['seq'])) for r in rows)
         if ordered:
             rows.sort(key=lambda r: int(r['seq']))
@@ -110,7 +149,7 @@ def fetch_context(data_dir, sid='', date='', agent='', msg_id='', around=10, *, 
             pairs = zip_longest([r for r in rows if r['role'] == 'user'],
                                 [r for r in rows if r['role'] == 'assistant'])
             rows = [r for pair in pairs for r in pair if r]
-        index = next((i for i, r in enumerate(rows) if (r['msg_id'] == msg_id if msg_id else
+        index = next((i for i, r in enumerate(rows) if (r['msg_id'] == hit if hit else
                       not date or r['date'] == date)), None)
         if index is None:
             continue
@@ -149,12 +188,25 @@ def _substantial(text):
     return len(re.findall(r'[\u4e00-\u9fff]', text)) >= 4 and not _FRAGMENT.fullmatch(text)
 
 
+_EXCLAMATION = re.compile(r'(?:哦|噢|啊|呀|哇|嗯|哈|呵|嘿|哎|唉|卧槽|我去|牛逼|牛批|绝了|厉害|太棒了|太好了|'
+                          r'真棒|加油|冲鸭?|好耶|好的?|行吧|继续|开始吧|搞起|走起|奥利给|[\W_])+', re.I)
+
+
+def noise(msg):
+    text = common.strip_invisible(msg)
+    return (text.startswith(('/', '／')) or common.is_filler(text) or bool(_EXCLAMATION.fullmatch(text))
+            or bool(_FRAGMENT.fullmatch(text.rstrip('，。！？!?'))))
+
+
 def _short(msg, topic=''):
+    if noise(msg):
+        return ''
     text = _GREETING.sub('', _NOISE.sub(' ', common.strip_invisible(msg)).strip())
     if not _substantial(text) or _MATERIAL.search(text):
         return ''
     parts = [p.strip() for p in re.split('[，,。！？；;：:\n]', text)]
-    parts = [p for p in parts if actions._PREP.search(p) and _substantial(p)
+    parts = [p for p in parts if actions._PREP.search(p) and _substantial(p) and not noise(p)
+             and not re.fullmatch(r'(?:啊|哇|哎|嗯|哈|卧槽|我去|好家伙|太牛了|牛逼|这个|那个|真是|又|还|搞什么)+.*', p)
              and not re.search(r'的时候$|^\d+都|(?:已|全部|逐步)完成|完成全部|帮我重构$', p)]
     if not parts:
         return ''
@@ -202,6 +254,29 @@ def _project_name(project):
     return name
 
 
+_EXERCISE = re.compile(
+    r'下列|以下哪|以下关于|单选题?|多选题?|选择题|题干|选项|参考答案|正确答案|题目解析|'
+    r'选(?:择)?\s*[A-DＡ-Ｄ](?![a-z])|(?<![A-Za-z])[(（]?[A-DＡ-Ｄ](?:[.．、：）)]|:(?![\\/]))', re.I)
+_NOT_OWN_RESULT = re.compile(
+    r'[?？]|[吗呢么吧嘛][啊呀。！!\s]*$|难道|岂不是|莫非|到底|是否|何时|什么时候|为什么|哪[个里种项]|'
+    r'如果|假如|假设|要是|倘若|万一|一旦|只要|即使|即便|的话|等到|等我|预计|预期|希望|将要|即将|争取|'
+    r'打算|计划|准备|下周|明天|下个月|将于|想要|快要|就要|应该|尚未|并非|不是|不算|不曾|'
+    r'别人|人家|其他人|他人|他们|她们|[他她](?:的|说|已|刚)|同事|朋友|听说|据说|据报道|例如|举例|案例|'
+    r'说[过了]?\s*[:：]?\s*[“「"]?(?:已经|已)|(?<!我)(?<!我们)(?<!自己)的(?:项目|产品|应用|网站|程序|插件)')
+_CODE_RESULT = re.compile(
+    r'[`{}=]|\b(?:INFO|WARN(?:ING)?|DEBUG|ERROR|TRACE|SUCCESS|LOG)\b|日志[：:]|'
+    r'^\s*(?:#|//|\$|>|\d{2}:\d{2}:\d{2}|return\b|echo\b)|[A-Za-z_]\w*\s*\(', re.I | re.M)
+_DONE = re.compile(r'已|了|完成|成功|通过|考完|投了|投递出去|拿到|收到|出来|成交|付费|\d+\s*分')
+
+
+def _shipped(msg):
+    # 整道题、整段日志和转述都不拆开，避免把下一行的答案当成本人的进展。
+    if _EXERCISE.search(msg) or _NOT_OWN_RESULT.search(msg) or _CODE_RESULT.search(msg):
+        return False
+    return any(_DONE.search(part) and actions._shipped(part)
+               for part in re.split(r'[。；;！!\n]|(?:但(?:是)?|不过|然而)(?=已经|已|今天|我)', msg))
+
+
 def _action_quote(rows, policy):
     for row in rows:
         text = common.strip_invisible(row['msg'])
@@ -213,7 +288,7 @@ def _action_quote(rows, policy):
             if (4 <= len(sentence) <= 56 and _substantial(sentence) and '[已脱敏]' not in sentence
                     and not re.search(r'^(?:因为|所以|但是|如果|假设|比如)|马上|快要|即将|之前|以后|去推进|吧$', sentence)
                     and not _MATERIAL.search(sentence) and not sentence.endswith(('？', '?', '…', '，', ','))
-                    and (actions._shipped(sentence) if row['kind'] == 'ship' else actions._PREP.search(sentence))):
+                    and (_shipped(sentence) if row['kind'] == 'ship' else actions._PREP.search(sentence))):
                 return sentence
     return ''
 
@@ -233,25 +308,60 @@ def _compare(objects):
                 prefill_bet_title=right['title'] if right else '')
 
 
+def theme_inputs(data_dir, aliases):
+    catalog = themes.load_themes(data_dir)
+    links = themes.load_theme_links(data_dir, known={t['id'] for t in catalog})
+    for link in links:
+        if link['target_type'] == 'msg':
+            link['target_id'] = common.resolve_msg_id(data_dir.parent, link['target_id'], aliases=aliases)
+    return catalog, links
+
+
 def _assign(rows, catalog, links):
     # 一条原话只算一次。手工归类优先；没有手工归类时才用主题词、线索名或项目名。
-    assigned = {}
+    assigned = defaultdict(list)
     for theme in catalog:
         if theme['status'] == 'active':
             for action, row, _ in themes.classify_messages(theme, links, rows):
-                if action == 'link' or (action == 'candidate' and id(row) not in assigned):
-                    assigned[id(row)] = theme
+                if action == 'link':
+                    assigned[row['msg_id']].insert(0, theme)
+                elif action == 'candidate':
+                    assigned[row['msg_id']].append(theme)
     return assigned
 
 
-def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period):
+def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, rules):
     names = {t['id']: t['name'] for t in catalog}
     line_index = {(fact['d'], fact['q']): line['name'] for line in lines for fact in line['facts']}
-    groups = defaultdict(lambda: dict(prep=[], ship=[], other=[], theme_id='', note='', date=''))
+    groups = {}
+
+    def group_for(title, theme_id='', category='', corrected_key=''):
+        if corrected_key:
+            key = corrected_key
+        elif theme_id:
+            key = 'theme:' + theme_id
+        elif category:
+            key = 'category:' + category
+        else:
+            key = 'topic:' + re.sub(r'\s+', '', title.casefold())
+        item = corrected_key or 'obj-' + _key(key)
+        if not corrected_key:
+            import _chronicle as chronicle
+            item = chronicle._root(rules['merged_stories'], item)
+        key = item
+        if item in rules['excluded_results']:
+            return None
+        if key not in groups:
+            groups[key] = dict(title=title, prep=[], ship=[], progress=[], other=[], theme_id=theme_id,
+                               related=set(), note='', date='')
+        return groups[key]
+
     preparations = {}
     projects = {}
     for r in reversed(rows):
-        theme = assigned.get(id(r))
+        matches = assigned.get(r['msg_id'], [])
+        theme = matches[0] if matches else None
+        category = ''
         title = theme['name'] if theme else line_index.get((r['date'], r['msg']))
         if title:
             title = policy.clean(title.strip())
@@ -259,14 +369,19 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period):
             # 先遮住完整路径，再截项目名，避免截断邮箱等内容后无法识别。
             if r['proj'] not in projects:
                 projects[r['proj']] = _project_name(policy.clean(r['proj']))
-            title = projects[r['proj']] or _CATEGORIES[_icon(r['msg'], True)]
+            title = projects[r['proj']]
+            if not title:
+                category = _icon(r['msg'], True)
+                title = _CATEGORIES[category]
         kind = r['kind']
-        group = groups[title]
+        title = r.get('corrected_title', title)
+        group = group_for(title, theme['id'] if theme else '', category, r.get('corrected_id', ''))
+        if group is None:
+            continue
         group[kind].append(r)
-        if theme:
-            group['theme_id'] = theme['id']
+        group['related'].update(t['id'] for t in matches[1:])
         if kind == 'prep':
-            short = policy.clean(_short(policy.clean(r['msg']), title))
+            short = r.get('short') if 'short' in r else policy.clean(_short(policy.clean(r['msg']), title))
             if not short or '[已脱敏]' in short:
                 continue
             if short in preparations:
@@ -280,18 +395,23 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period):
             item['short'] += f" ×{item['count']}"
     for b in bets:
         if b['status'] == 'active' and start <= b['created_at'] <= end:
-            group = groups[policy.clean(names.get(b.get('theme'), b['title']).strip())]
-            group.update(theme_id=b.get('theme') or group['theme_id'], note=b.get('first_ship') or b['title'],
-                         date=b['created_at'])
+            title = policy.clean(names.get(b.get('theme'), b['title']).strip())
+            group = group_for(title, b.get('theme') or '')
+            if group:
+                group.update(note=b.get('first_ship') or b['title'], date=b['created_at'])
     for line in lines:
         if start <= line['last_date'] <= end and line['kind'] != 'closed':
-            groups[policy.clean(line['name'].strip())].update(note=line['question'] or line['status'], date=line['last_date'])
+            group = group_for(policy.clean(line['name'].strip()))
+            if group:
+                group.update(note=line['question'] or line['status'], date=line['last_date'])
     objects = []
-    for title, group in groups.items():
+    for key, group in groups.items():
+        title = group['title']
         prep, ship = len(group['prep']), len(group['ship'])
-        if not (prep or ship or group['date']):
+        if not (prep or ship or group['progress'] or group['date'] or
+                any(r.get('corrected_id') for r in group['other'])):
             continue
-        candidates = group['ship'] + group['prep'] + group['other']
+        candidates = group['ship'] + group['progress'] + group['prep'] + group['other']
         # 先给每个工具留一条，再按时间补齐，避免最后几条都来自同一工具。
         sources, tools = [], set()
         for row in candidates:
@@ -309,16 +429,24 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period):
         if icon == 'folder':
             icon = _icon(' '.join(r['msg'] for r in sources), ship)
         stamp = f'{ship}次' if ship else '未完'
-        relevant = group['ship'] or group['prep']
+        relevant = group['ship'] or group['progress'] or group['prep'] or group['other']
         latest = relevant[0]['date'] if relevant else group['date']
         summary = (f"{period}{'推进' if ship else '准备'} {ship or prep} 次，最近在 {latest[5:]}。"
                    if relevant else f'截至 {latest[5:]}，还没有推进记录。')
+        if relevant and not (ship or prep or group['progress']):
+            summary = relevant[0]['msg'][:72]
+        if group['progress'] and not ship:
+            summary = f"{period}推进 {len(group['progress'])} 次，最近在 {latest[5:]}。"
         quote = _action_quote(relevant, policy)
         if not relevant and group['note']:
             note = policy.clean(group['note']).strip()
             if len(note) <= 80 and not _MATERIAL.search(note) and common.is_clean_utterance(note):
                 summary = note
-        objects.append(dict(id='obj-' + _key(title), kind='shipped' if ship else 'unshipped', icon=icon,
+        item = key
+        edit = rules['summary_edits'].get(item, {})
+        title = policy.clean(edit.get('title', title))
+        summary = edit.get('summary', summary)
+        objects.append(dict(id=item, related_themes=sorted(group['related']), kind='shipped' if ship else 'unshipped', icon=icon,
                             title=title, badge_text=title[:7],
                             stamp_text=stamp if len(stamp) <= 4 else '多次',
                             date_label=latest, summary=summary,
@@ -329,8 +457,9 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period):
     shipped = [o for o in objects if o['shipped_count']]
     waiting = [o for o in objects if not o['shipped_count']]
     overflow = shipped[4:] + waiting[2:]
-    return dict(prep_items=list(preparations.values()), shipped_objects=shipped[:4], unshipped_objects=waiting[:2],
-                overflow_objects=overflow[:24], overflow_total=len(overflow), compare_default=_compare(objects)), len(shipped), len(waiting)
+    result = dict(prep_items=list(preparations.values()), shipped_objects=shipped[:4], unshipped_objects=waiting[:2],
+                  overflow_objects=overflow[:24], overflow_total=len(overflow), compare_default=_compare(objects))
+    return result, len(shipped), len(waiting), sum(o['prep_count'] for o in objects), sum(o['shipped_count'] for o in objects)
 
 
 def _letter(data_dir, policy, visible):
@@ -393,7 +522,7 @@ def _eyes(data_dir, rows, policy, visible):
     replies = Counter(norm_agent(r['agent']) for r in _corpus(data_dir, policy, replies=True) if r['agent'])
     for tool in replies:
         counts.setdefault(tool, 0)
-    if not policy.dirs:
+    if not policy.dirs and common.corpus_path(data_dir).name == 'corpus_dedup.jsonl':
         for name, values in stats.items():
             if isinstance(values, dict) and type(values.get('msgs')) is int:
                 counts[norm_agent(name)] = values['msgs']
@@ -432,24 +561,82 @@ def _eyes(data_dir, rows, policy, visible):
 _page_payload = ContextVar('desk_page_payload', default=None)
 
 
-def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offline_snapshots=False, today=None):
+def build_desk_data(home, window='90d', project_dir=None, include_offline_snapshots=False, today=None,
+                    *, date_from=None, date_to=None, preloaded=None):
+    return build_desk_payload(Path(home) / 'data', window, project_dir, include_offline_snapshots, today,
+                              date_from=date_from, date_to=date_to, extended=True, preloaded=preloaded)
+
+
+def _prepare(data_dir, policy, cutoff, extended):
+    import _chronicle as chronicle
+    policy.keep_order = extended
+    rows = sorted((r for r in _corpus(data_dir, policy) if r['date'] <= cutoff), key=chronicle.order)
+    aliases = common.load_msg_id_aliases(data_dir.parent)
+    catalog, links = theme_inputs(data_dir, aliases)
+    rules = chronicle.load_overrides(data_dir)
+    clues = []
+    for row in rows:
+        msg = row['msg']
+        if extended:
+            if not chronicle.eligible(msg):
+                continue
+        elif actions._CODE.fullmatch(msg) or common.is_paste_or_code(msg) or _EXERCISE.search(msg):
+            continue
+        kind = 'prep' if actions._PREP.search(msg) else 'other'
+        if extended:
+            kind = {'完成': 'ship', '推进': 'progress'}.get(chronicle._stage(msg), kind)
+        elif _shipped(msg):
+            kind = 'ship'
+        clues.append(dict(row, kind=kind))
+    assigned = _assign(clues, catalog, links)
+    groups, titles = {}, {}
+    if extended or any(rules[k] for k in ('excluded_results', 'summary_edits', 'merged_stories', 'split_nodes')):
+        groups, titles = chronicle._groups(clues, assigned, policy, rules, aliases)
+        for sid, members in groups.items():
+            for _, row in members:
+                row.update(corrected_id=sid, corrected_title=titles[sid])
+                if row['kind'] == 'prep':
+                    row['short'] = policy.clean(_short(policy.clean(row['msg']), titles[sid]))
+        clues = [r for r in clues if 'corrected_id' in r]
+    return dict(rows=rows, clues=clues, cutoff=cutoff, rules=rules, catalog=catalog, links=links, assigned=assigned,
+                groups=groups, titles=titles, blocked=policy.blocked_sessions, warnings=list(policy.warnings))
+
+
+def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offline_snapshots=False, today=None,
+                       *, date_from=None, date_to=None, extended=False, preloaded=None):
     import render
     data_dir = Path(data_dir)
-    range_id = range_id if isinstance(range_id, str) and range_id in RANGES else '30d'
-    cached = _page_payload.get()
+    custom = date_from is not None or date_to is not None
+    ranges = WINDOWS if extended else RANGES
+    if custom:
+        if not common.valid_date(date_from) or not common.valid_date(date_to):
+            raise ValueError('请用 YYYY-MM-DD 填写有效的开始日期和结束日期。')
+        if date_from > date_to:
+            raise ValueError('开始日期不能晚于结束日期')
+        range_id = 'custom'
+        ranges = {**ranges, 'custom': '自选日期'}
+    elif not isinstance(range_id, str) or range_id not in ranges:
+        range_id = '30d'
+    cached = None if custom or extended else _page_payload.get()
     if cached and cached[:4] == (data_dir, project_dir, range_id, include_offline_snapshots) and today is None:
         return cached[4]
     policy = Privacy(data_dir)
     day = _day(today)
-    cutoff = day.isoformat()
-    rows = sorted((r for r in _corpus(data_dir, policy) if common.valid_date(r['date']) and r['date'] <= cutoff),
-                  key=lambda r: r['date'])
+    cutoff = max(day.isoformat(), date_to) if custom else day.isoformat()
+    prepared = preloaded if preloaded is not None else {}
+    identity = (data_dir, extended, frozenset(policy.agents), frozenset(policy.dirs), tuple(policy.words))
+    if prepared.get('cutoff') != cutoff or prepared.get('identity') != identity:
+        prepared.clear()
+        prepared.update(_prepare(data_dir, policy, cutoff, extended), identity=identity)
+    else:
+        policy.blocked_sessions.update(prepared['blocked'])
+        policy.warnings.extend(prepared['warnings'])
+    rows, clues, assigned = prepared['rows'], prepared['clues'], prepared['assigned']
     latest = rows[-1]['date'] if rows else ''
-    blank = (day - _day(latest)).days if latest else 0
-    end = _day(latest) if blank >= 30 else day
+    blank = max(0, (day - _day(latest)).days) if latest else 0
+    end = _day(latest) if blank >= 30 and not extended else day
     note = f'最后一条记录在 {latest}，距今 {blank} 天。' if blank else ('' if rows else '还没有可展示的原话。')
-    catalog = themes.load_themes(data_dir)
-    links = themes.load_theme_links(data_dir, known={t['id'] for t in catalog})
+    catalog, rules = prepared['catalog'], prepared['rules']
     bets = list(_dated(actions.list_bets(data_dir, True, day, warnings=policy.warnings), actions.BETS, policy,
                        ('created_at', 'deadline', 'settled_at')))
     freezes = list(_dated(actions.list_freezes(data_dir, True, day, warnings=policy.warnings), actions.FREEZES, policy,
@@ -458,33 +645,29 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
                            'promises.jsonl', policy))
     visible = {r['msg'] for r in rows} if policy.restricted else set()
     lines = render._eyes_lines(data_dir, md=policy.report(data_dir / 'profile/lines.md', visible))
-    # 共用原话、分类和主题归属，各个时间窗只选取对应日期。
-    clues = []
-    for r in rows:
-        msg = r['msg']
-        if actions._CODE.fullmatch(msg) or common.is_paste_or_code(msg):
-            continue
-        kind = 'ship' if actions._shipped(msg) else 'prep' if actions._PREP.search(msg) else 'other'
-        clues.append(dict(r, kind=kind))
-
-    assigned = _assign(clues, catalog, links)
 
     def window(key):
-        start = (rows[0]['date'] if rows else end.isoformat()) if key == 'all' else (
-            end - dt.timedelta(days=int(key[:-1]) - 1)).isoformat()
         stop = end.isoformat()
+        if key == 'custom':
+            start, stop = date_from, date_to
+        elif key == 'all':
+            start = rows[0]['date'] if rows else stop
+        elif key in ('month', 'year'):
+            start = end.replace(month=1 if key == 'year' else end.month, day=1).isoformat()
+        else:
+            start = (end - dt.timedelta(days=int(key[:-1]) - 1)).isoformat()
         selected = [r for r in rows if start <= r['date'] <= stop]
         events = [r for r in clues if start <= r['date'] <= stop]
-        prep = sum(r['kind'] == 'prep' for r in events)
-        ship = sum(r['kind'] == 'ship' for r in events)
-        period = '全部记录里' if key == 'all' else RANGES[key]
-        objects, results, waiting = _objects(events, catalog, assigned, bets, lines, policy, start, stop, period)
+        period = '全部记录里' if key == 'all' else ranges[key]
+        objects, results, waiting, prep, ship = _objects(events, catalog, assigned, bets, lines, policy, start, stop, period, rules)
         hint = f'去掉这 {prep} 次查资料和准备，剩下 {ship} 次推进，落在 {results} 件事上。'
         if not prep:
             hint = f'没有准备记录，{ship} 次推进落在 {results} 件事上。' if ship else '还没有准备或推进记录。'
         elif not ship:
             hint = f'这 {prep} 次都是准备，还没有记录到实际推进。'
         return dict(range=key, span={'from': start, 'to': stop, 'note': note},
+                    range_meta={'range': key, 'from': start, 'to': stop, 'message_count': len(selected),
+                                'prep_count': prep, 'shipped_count': results, 'in_progress_count': waiting},
                     meta=dict(title='言镜 · 行动复盘', warnings=policy.warnings, agent_count=len({norm_agent(r['agent']) for r in selected if r['agent']}),
                               message_count=len(selected), total_corpus_count=len(rows), data_latest_date=latest, blank_days=blank),
                     headline=dict(total_actions=prep + ship, prep_count=prep, shipped_action_count=ship,
@@ -495,25 +678,35 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
                                   peel_hint=hint),
                     **objects)
 
-    keys = RANGES if include_offline_snapshots else [range_id]
+    keys = ranges if include_offline_snapshots else [range_id]
     views = {k: window(k) for k in keys}
-    samples = []
-    for r in reversed(rows):
-        if len(r['msg']) <= 400 and common.is_clean_utterance(r['msg']):
-            samples.append(r)
-        if len(samples) == 200:
-            break
+    if 'extras' not in prepared:
+        samples = []
+        for r in reversed(rows):
+            if len(r['msg']) <= 400 and common.is_clean_utterance(r['msg']):
+                samples.append({k: v for k, v in r.items() if k not in ('ts', 'msg_fp')})
+            if len(samples) == 200:
+                break
+        prepared['extras'] = policy.clean(dict(letter=_letter(data_dir, policy, visible),
+                                               ai_eyes=_eyes(data_dir, rows, policy, visible), search_samples=samples))
+        prepared['warnings'] = list(policy.warnings)
     data = dict(generated_at=dt.datetime.now().isoformat(timespec='seconds'),
-                ranges=[dict(id=k, label=v) for k, v in RANGES.items()], **views[range_id],
+                ranges=[dict(id=k, label=v) for k, v in ranges.items()], **views[range_id],
                 bets=bets, freezes=freezes, promises=promises,
-                letter=_letter(data_dir, policy, visible), ai_eyes=_eyes(data_dir, rows, policy, visible),
-                search_samples=samples, offline_snapshots=views if include_offline_snapshots else {})
+                offline_snapshots=views if include_offline_snapshots else {})
     if include_offline_snapshots:
         views[range_id] = None
-    return policy.clean(data)
+    cleaned = policy.clean(data)
+    cleaned.update(prepared['extras'])
+    # 新验真卡中的关联编号不属于展示文字，不能被自定义词表改写。
+    for source, target in zip(bets, cleaned['bets']):
+        for field in ('idea_id', 'story_id', 'correction_sig'):
+            if field in source:
+                target[field] = source[field]
+    return cleaned
 
 
-def add_offline_writeback(data_dir, msg, topic='general', date=None, ref='页面补充'):
+def add_offline_writeback(data_dir, msg, topic='general', date=None, ref='页面补充', op_id=''):
     path = Path(data_dir) / 'user_writebacks.jsonl'
     common.assert_not_in_skill_dir(path)
     policy = Privacy(data_dir)
@@ -521,7 +714,20 @@ def add_offline_writeback(data_dir, msg, topic='general', date=None, ref='页面
         raise ValueError('请写下实际发生的事。')
     row = dict(id='wb-' + uuid.uuid4().hex, date=_day(date).isoformat(), source='desk',
                topic=topic.strip() or 'general', msg=msg.strip(), ref=ref.strip() or '页面补充')
-    common.append_jsonl_atomic(path, row)
+    if not op_id:
+        common.append_jsonl_atomic(path, row)
+    else:
+        import _chronicle as chronicle
+        sig = chronicle._sig([msg, topic, date, ref])
+        with common.file_lock(path):
+            records = common.read_source_ledger(path, fail_fast=True)
+            prior = next((r for r in records if r.get('op_id') == op_id), None)
+            if prior:
+                if prior.get('signature') != sig:
+                    raise ValueError('这个操作编号已用于其他内容。')
+                return policy.clean(prior)
+            row.update(op_id=op_id, signature=sig)
+            common.atomic_write_jsonl(path, [*records, row])
     return policy.clean(row)
 
 
@@ -534,6 +740,8 @@ def refute_claim(data_dir, claim_id, source_type='insight', evidence_title='', r
     if not claim_id.strip():
         raise ValueError('请选择要划掉的那句话。')
     claim_id, reason, offline_fact = claim_id.strip(), reason.strip(), offline_fact.strip()
+    import _chronicle as chronicle
+    sig = chronicle._sig([claim_id, source_type, evidence_title, reason, offline_fact])
     explicit_op = bool(op_id.strip())
     op_id = op_id.strip() or 'dismiss-' + _key(json.dumps([claim_id, reason, offline_fact], ensure_ascii=False))
     writebacks = Path(data_dir) / 'user_writebacks.jsonl'
@@ -551,13 +759,15 @@ def refute_claim(data_dir, claim_id, source_type='insight', evidence_title='', r
                 raise ValueError('没找到这条发现，或编号重复，请刷新后再试。')
         prior = next((r for r in records if r.get('kind') == 'claim_dismiss' and r.get('op_id') == op_id), None)
         if prior:
+            if explicit_op and prior.get('signature') != sig:
+                raise ValueError('这个操作编号已用于其他内容。')
             if prior.get('target_claim_id') != claim_id:
                 raise ValueError('这次操作已经用于另一条判断，请刷新后再试。')
             result.update(writeback=prior, reply=prior.get('reply') or prior.get('msg') or reply)
         elif explicit_op or offline_fact or source_type != 'insight':
             row = dict(id='wb-' + uuid.uuid4().hex, date=day.isoformat(), source='desk', topic='纠正',
                        msg=offline_fact or reply, ref=f'页面更正：{claim_id} {evidence_title}'.strip(),
-                       kind='claim_dismiss', op_id=op_id, target_claim_id=claim_id, reply=reply)
+                       kind='claim_dismiss', op_id=op_id, target_claim_id=claim_id, reply=reply, signature=sig)
             records.append(row)
             common.atomic_write_jsonl(writebacks, records)
             result['writeback'] = row

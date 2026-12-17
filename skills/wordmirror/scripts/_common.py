@@ -21,6 +21,60 @@ def make_msg_id(agent, role, date, sid, seq, msg):
     return prefix + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
 
 
+def make_msg_fingerprint(source, session_id, timestamp, text):
+    key = [source, session_id, timestamp, ' '.join((text or '').split())]
+    raw = json.dumps(key, ensure_ascii=False, separators=(',', ':'))
+    return 'fp_' + hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+
+
+def message_fingerprint(row):
+    from _registry import norm_agent
+    return row.get('msg_fp') or make_msg_fingerprint(
+        norm_agent(row.get('agent')), row.get('sid') or '', row.get('ts') or row.get('date'), row['msg'])
+
+
+def msg_id_aliases_path(home):
+    return Path(home) / 'data' / 'msg_id_aliases.json'
+
+
+def load_msg_id_aliases(home, *, strict=False):
+    try:
+        aliases = json.loads(msg_id_aliases_path(home).read_text(encoding='utf-8-sig'))
+        if not isinstance(aliases, dict) or strict and any(
+                not key or not isinstance(value, str) or not value for key, value in aliases.items()):
+            raise ValueError
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        if strict:
+            raise ValueError('msg_id_aliases.json 损坏或无法读取，已停止合并。') from None
+        return {}
+    return {key: value for key, value in aliases.items()
+            if key and isinstance(value, str) and value and key != value}
+
+
+def save_msg_id_aliases(home, aliases):
+    path = msg_id_aliases_path(home)
+    assert_not_in_skill_dir(path)
+    atomic_write_json(path, aliases)
+
+
+def resolve_msg_id(home, msg_id, *, aliases=None):
+    if aliases is None:
+        aliases = load_msg_id_aliases(home)
+    seen = set()
+    current = msg_id
+    for _ in range(16):
+        seen.add(current)
+        target = aliases.get(current)
+        if not isinstance(target, str) or not target:
+            break
+        if target in seen:
+            return msg_id
+        current = target
+    return current
+
+
 @contextmanager
 def _atomic_file(path):
     target = Path(path)
@@ -87,6 +141,69 @@ def file_lock(path, timeout=5.0):
         yield
     finally:
         lock.unlink(missing_ok=True)
+
+
+@contextmanager
+def merge_lock(data, timeout=120):
+    """锁定同一个文件的首字节。进程退出由系统解锁，不按时间强拆仍在写入的锁。"""
+    path = Path(data) / '.merge.lock'
+    assert_not_in_skill_dir(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == 'nt':
+        import msvcrt
+    else:
+        import fcntl
+    deadline = time.monotonic() + timeout
+    with path.open('a+b') as stream:
+        stream.seek(0)
+        while True:
+            try:
+                if os.name == 'nt':
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (BlockingIOError, PermissionError):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('等待语料合并超时，请稍后再试。') from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def corpus_path(data):
+    # 原话文件随采集更新，旧去重文件可能尚未重建。
+    data = Path(data)
+    for name in ('user_messages.jsonl', 'corpus_all.jsonl'):
+        if (data / name).exists():
+            return data / name
+    return data / 'corpus_dedup.jsonl'
+
+
+def corpus_key(row):
+    from _registry import norm_agent
+    sid = row.get('sid') or row.get('session_id')
+    session = ('sid', sid) if sid else ('proj', row.get('proj') or row.get('project') or '')
+    return (norm_agent(row.get('agent') or row.get('source')), str(row.get('date') or ''), session,
+            re.sub(r'\s+', '', row.get('msg') or ''))
+
+
+def unique_messages(rows, aliases):
+    kept = {}
+    for row in rows:
+        key = corpus_key(row)
+        mid = row.get('msg_id')
+        if key in kept:
+            if mid and kept[key] and mid != kept[key]:
+                aliases[mid] = kept[key]
+            continue
+        kept[key] = mid
+        yield row
 
 
 def ledger_error(path, bad, detail):

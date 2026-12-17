@@ -232,7 +232,7 @@ def test_insight_list_update_and_render(box):
     jsonl(path, original)
     for args, expected in [((), original[:2]), (('--all',), original)]:
         assert [line.split()[0] for line in wm('insight', 'list', *args).splitlines()] == ids(expected)
-    index = box.html / 'index.html'
+    index = box.html / 'desk.html'
     run('render', 'all')
     assert '木盒总是蓝色' in index.read_text(encoding='utf-8')
     assert '旧回应' in wm('insight', 'list')
@@ -268,7 +268,7 @@ def test_review_after_goal_change_is_read_only(box, periods):
     listed = wm('wb', 'list', '--topic', 'wood', '--kind', 'decision')
     assert [line.split('|')[0].strip() for line in listed.splitlines()] == [new['id']]
     run('render', 'all')
-    assert (box.html / 'index.html').is_file()
+    assert (box.html / 'desk.html').is_file()
     before = snapshot(box.data.parent)
     args = ('review', 'pack', '--theme', 'wood', '--since')
     result = report(*args, FIRST)
@@ -711,11 +711,11 @@ def test_merge_preserves_history_overrides_and_marks_health(box):
     assert '已按 --merge 合并' in output
     merged = rows(corpus)
     assert len(merged) == 54
-    assert all(r.get('msg_id') for r in merged)
+    assert all(r.get('msg_id') and r['msg_fp'].startswith('fp_') for r in merged)
     kept = [r for r in merged if r['msg'].startswith('旧星图')]
     assert len(kept) == 49 and all(r['msg_id'].startswith('u_') for r in kept)
     override = [r for r in merged if r['msg'] == '新版星图第0页']
-    assert len(override) == 1 and override[0]['proj'] == 'sky' and override[0]['msg_id'] != 'u_stale'
+    assert len(override) == 1 and override[0]['proj'] == 'sky' and override[0]['msg_id'] == 'u_stale'
     report = load(box.data / 'ingest_health.json')
     summary = report['user_summary']
     assert summary['merged'] is True and summary['forced'] is False
@@ -726,6 +726,13 @@ def test_merge_preserves_history_overrides_and_marks_health(box):
     before = corpus.read_bytes()
     run('extract_all', '--merge')
     assert corpus.read_bytes() == before
+    archive(box, [(FIRST, '更早的观察记录', None), (DAY, '新版星图第0页', None)])
+    run('extract_all', '--merge')
+    updated = rows(corpus)
+    assert len(updated) == 55 and updated[0]['msg'] == '更早的观察记录'
+    assert [r['msg'] for r in updated if r['msg_id'] == 'u_stale'] == ['新版星图第0页']
+    run('dedup')
+    assert 'msg_id=u_stale ' + DAY + ' | 新版星图第0页' in wm('ctx', 'u_stale', '--around', '0')
 
 
 def test_merge_zero_drop_hint_and_ai_merge(box):

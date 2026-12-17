@@ -15,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,7 +24,8 @@ import pytest
 
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPTS = SKILL / 'scripts'
-TEMPLATE = SKILL / 'assets/templates/press_desk.html'
+TEMPLATE = SKILL / 'assets/desk/art.js'
+MODULES = list(TEMPLATE.parent.iterdir())
 WEB_ENABLED = os.environ.get('WORDMIRROR_TEST_WEB') == '1'
 requires_web = pytest.mark.skipif(not WEB_ENABLED, reason='只有设置 WORDMIRROR_TEST_WEB=1 时才运行真实浏览器测试')
 
@@ -381,18 +381,18 @@ def test_desk_unique_titles_preserve_sources_and_count_actions(box):
     view = _desk.build_desk_payload(box.data)
     objects = view['shipped_objects'] + view['unshipped_objects'] + view['overflow_objects']
     by_name = {o['title']: o for o in objects}
-    assert len(objects) == len(by_name) == 4
-    assert set(by_name) == {'考试与练习', '其他记录', 'wordmirror', 'blue-skillhub'}
+    assert len(objects) == len(by_name) == 3
+    assert set(by_name) == {'考试与练习', '其他记录', 'wordmirror'}
     assert all(o['badge_text'] == o['title'][:7] for o in objects)
     exam = by_name['考试与练习']
-    assert (exam['shipped_count'], exam['prep_count'], len(exam['sources'])) == (3, 1, 4)
+    assert (exam['shipped_count'], exam['prep_count'], len(exam['sources'])) == (2, 1, 3)
     assert exam['quote_note'] == rows[0][1]
     assert by_name['wordmirror']['shipped_count'] == 2
-    assert not by_name['blue-skillhub']['quote_note'] and '推进 1 次' in by_name['blue-skillhub']['summary']
+    assert not any(source['msg'] in (rows[1][1], rows[6][1]) for o in objects for source in o['sources'])
     h = view['headline']
-    assert h['total_actions'] == h['prep_count'] + h['shipped_action_count'] == 9
-    assert h['shipped_count'] == h['result_count'] == 4
-    assert '剩下 8 次推进，落在 4 件事上' in h['peel_hint']
+    assert h['total_actions'] == h['prep_count'] + h['shipped_action_count'] == 7
+    assert h['shipped_count'] == h['result_count'] == 3
+    assert '剩下 6 次推进，落在 3 件事上' in h['peel_hint']
 
 
 def test_desk_privacy_redaction_and_exclusion_everywhere(box):
@@ -848,17 +848,11 @@ def test_server_full_routes_roundtrip_and_strict_self_check(box):
         desk_html = http_request(srv.port, 'GET', '/desk.html?range=90d')
         assert desk_html.status == 200 and 'text/html' in desk_html.headers['content-type']
         live_data, live_runtime = desk_constants(desk_html.text)
-        assert live_runtime['mode'] == 'live' and live_runtime['token'] == srv.token
-        assert live_runtime['archiveUrl'] == '/archive' and live_runtime['eyesUrl'] == '/eyes'
+        assert live_runtime['mode'] == 'live' and live_runtime['headers']['X-WM-Token'] == srv.token
         assert live_runtime['exportUrl'] == '/api/export'
-        assert live_data['range'] == '90d' and live_data['offline_snapshots'] == {}
-
-        archive = http_request(srv.port, 'GET', '/archive')
-        assert archive.status == 200 and 'text/html' in archive.headers['content-type']
-        assert '<html' in archive.text.lower() and '言镜' in archive.text
-        eyes = http_request(srv.port, 'GET', '/eyes')
-        assert eyes.status == 200 and 'text/html' in eyes.headers['content-type']
-        assert '<html' in eyes.text.lower()
+        assert live_data['range'] == '90d' and 'periods' not in live_data
+        for path in ('/archive', '/eyes', '/index.html', '/ai-eyes.html'):
+            assert http_request(srv.port, 'GET', path).status == 404
 
         desk_resp = http_request(srv.port, 'GET', '/api/desk?range=90d')
         assert desk_resp.status == 200
@@ -904,13 +898,13 @@ def test_server_full_routes_roundtrip_and_strict_self_check(box):
         assert srv.token not in export.text
         assert '/*__DESK_DATA__*/null' not in export.text
         export_data, export_runtime = desk_constants(export.text)
-        assert export_runtime == {'mode': 'static', 'token': '', 'archiveUrl': '',
-                                  'eyesUrl': '', 'exportUrl': ''}
+        assert export_runtime == {'mode': 'static'}
         assert export_data['range'] == '90d'
-        assert set(export_data['offline_snapshots']) == {'30d', '90d', 'all'}
-        assert export_data['offline_snapshots']['90d'] is None
-        assert export_data['offline_snapshots']['30d']['meta']['message_count'] == 6
-        assert export_data['offline_snapshots']['all']['meta']['message_count'] == 8
+        assert set(export_data['periods']) == {'7d', '30d', 'month', '90d', 'year', 'all'}
+        assert export_data['periods']['90d'] is None
+        assert export_data['periods']['30d']['meta']['message_count'] == 6
+        assert export_data['periods']['all']['meta']['message_count'] == 8
+        assert "connect-src 'none'" in export.headers['content-security-policy']
         assert export_data['headline']['prep_count'] == 5
         for name in ('index.html', 'ai-eyes.html'):
             (box.html / name).unlink()
@@ -1052,6 +1046,7 @@ def test_server_full_routes_roundtrip_and_strict_self_check(box):
                    for obj in after['unshipped_objects'] + after['overflow_objects'])
 
     # 写入完成后，严格自检必须仍然通过（账本、引文与主题记录全部合法）。
+    run_script('render', 'all')
     output = run_script('self_check', '--strict')
     assert '严格模式通过' in output and '0 失败' in output
 
@@ -1069,15 +1064,13 @@ def test_render_desk_only_and_render_all(box):
     html = desk_file.read_text(encoding='utf-8')
     assert '/*__DESK_DATA__*/null' not in html
     data, runtime = desk_constants(html)
-    assert runtime['mode'] == 'static' and runtime['token'] == ''
-    assert runtime['archiveUrl'] == '' and runtime['eyesUrl'] == ''
-    assert data['range'] == '30d'
-    assert set(data['offline_snapshots']) == {'30d', '90d', 'all'}
-    # 当前时间窗只在顶层保存一份，快照里留空。
-    assert data['offline_snapshots']['30d'] is None
-    assert data['offline_snapshots']['90d']['meta']['message_count'] == 7
-    assert data['offline_snapshots']['all']['meta']['message_count'] == 8
-    assert data['headline']['total_actions'] == 6 and data['headline']['result_count'] == 2
+    assert runtime == {'mode': 'static'}
+    assert data['range'] == '90d'
+    assert set(data['periods']) == {'7d', 'month', 'year', '30d', '90d', 'all'}
+    assert data['periods']['90d'] is None
+    assert data['periods']['30d']['meta']['message_count'] == 6
+    assert data['periods']['all']['meta']['message_count'] == 8
+    assert data['headline']['total_actions'] == 7 and data['headline']['result_count'] == 2
     icons = {o['icon'] for o in data['shipped_objects'] + data['unshipped_objects'] + data['overflow_objects']}
     assert icons and icons <= {'exam', 'code', 'doc', 'audio', 'headphone', 'blueprint', 'ticket', 'folder'}
     # 原话里的尖括号由 JSON 注入层转义，不会变成可执行标签。
@@ -1085,17 +1078,11 @@ def test_render_desk_only_and_render_all(box):
     assert '\\u003cimg src=x onerror=window.__xss=1' in html
 
     out_all = run_script('render', 'all')
-    for name in ('desk.html', 'index.html', 'ai-eyes.html'):
-        assert ('生成 -> products/html/' + name) in out_all
-        path = box.html / name
-        assert path.is_file() and path.stat().st_size > 1000
-    eyes_text = (box.html / 'ai-eyes.html').read_text(encoding='utf-8')
-    assert '/*__DATA__*/' not in eyes_text and 'const D = {' in eyes_text
-    all_data, all_runtime = desk_constants((box.html / 'desk.html').read_text(encoding='utf-8'))
-    assert all_data['headline']['total_actions'] == 6
-    # 旁页已经生成时，普通离线工作台保留同目录链接；独立导出则在服务端路由里隐藏。
-    assert all_runtime['archiveUrl'] == 'index.html' and all_runtime['eyesUrl'] == 'ai-eyes.html'
-    assert all_data['offline_snapshots']['30d'] is None
+    assert '生成 -> products/html/desk.html' in out_all
+    assert list(box.html.glob('*.html')) == [desk_file]
+    all_data, all_runtime = desk_constants(desk_file.read_text(encoding='utf-8'))
+    assert all_runtime == runtime and all_data['headline'] == data['headline']
+    assert all_data['periods']['90d'] is None and all_data['perspectives']['tool_profiles']
 
 
 def test_wm_open_help_exits_cleanly(box):
@@ -1107,295 +1094,148 @@ def test_wm_open_help_exits_cleanly(box):
 
 # ===== 4. Playwright 真实浏览器端到端 =====
 
-def wait_until(page, expression, arg=None, timeout=5000, interval=50):
-    """反复读取页面状态，直到表达式返回真值；页面启用了严格 CSP，不用 wait_for_function。"""
-    deadline = time.monotonic() + timeout / 1000.0
-    last = None
-    while time.monotonic() < deadline:
-        try:
-            value = page.evaluate(expression, arg) if arg is not None else page.evaluate(expression)
-            if value:
-                return value
-            last = value
-        except Exception as exc:
-            last = exc
-        page.wait_for_timeout(interval)
-    raise AssertionError('等待页面状态超时：%s（最后结果：%r）' % (expression, last))
-
-
-def close_dialog(page, dialog_id):
-    """像用户一样点弹窗右上角的关闭按钮，等它真正收起。"""
-    page.click('#%s .close' % dialog_id)
-    wait_until(page, "(id) => !document.getElementById(id).open", arg=dialog_id)
-
-
 @requires_web
 def test_playwright_offline_desk_page(box):
-    playwright = pytest.importorskip('playwright.sync_api')
+    from playwright.sync_api import sync_playwright, expect
     build_site(box)
     run_script('render', 'desk')
-    desk_path = box.html / 'desk.html'
-    today = dt.date.today()
-    errors, requests = [], []
-    with playwright.sync_playwright() as pw:
+    with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page()
-        page.on('console', lambda msg: errors.append('console: ' + msg.text) if msg.type == 'error' else None)
-        page.on('pageerror', lambda exc: errors.append('pageerror: ' + str(exc)))
+        errors, requests = [], []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
         page.on('request', lambda req: requests.append(req.url))
-        page.goto(desk_path.as_uri())
-        page.wait_for_selector('#words .word')
-
-        # XSS 恶意字符串只作为纯文本出现，不产生可执行元素。
-        assert page.evaluate('window.__xss') is None
-        assert page.evaluate('DESK_DATA.prep_items[0].full').find('onerror=window.__xss=1') >= 0
+        page.goto((box.html / 'desk.html').as_uri())
         page.locator('#words .word').first.click()
-        page.wait_for_selector('#source[open]')
-        assert 'onerror=window.__xss=1' in page.locator('#quotes').text_content()
-        assert page.locator('#quotes img').count() == 0
-        assert page.evaluate('window.__xss') is None
-        page.click('#source .close')
-        wait_until(page, "() => !document.querySelector('#source').open")
-
-        page.click('nav button[data-open="letter"]')
-        page.wait_for_selector('#letter[open]')
-        assert 'onerror=window.__xss=1' in page.locator('#claims').text_content()
-        assert page.locator('#claims img').count() == 0
-        assert page.evaluate('window.__xss') is None
-        page.click('#letter .close')
-        wait_until(page, "() => !document.querySelector('#letter').open")
-
-        # 揭膜前：大字显示总动作数，描图纸可见。
-        assert page.locator('#lead').text_content() == '最近 30 天，共记下'
-        assert page.locator('#num').text_content() == '6'
-        assert page.locator('#unit').text_content() == '次准备与推进。'
-        assert page.locator('#action span').text_content() == '去掉 4 次准备'
-        assert page.locator('#film').is_visible()
-        assert page.locator('#restore').is_hidden()
-
-        # 点折角揭膜后：大字切换成真正有结果的数量。
-        page.click('.turn')
-        wait_until(page, "() => document.querySelector('#desk').classList.contains('revealed')")
-        wait_until(page, "() => document.querySelector('#film').hidden === true")
-        assert page.locator('#lead').text_content() == '最近 30 天，真正做出结果的有'
-        assert page.locator('#num').text_content() == '2'
-        assert page.locator('#unit').text_content() == '件。'
-        assert page.locator('#restore').is_visible()
-        assert page.locator('#action span').text_content() == '挑两件事比一比'
-
-        # 时间窗切换：90d 与 all 都从离线快照读取并重排整页。
-        page.click('#ranges [data-range="all"]')
-        wait_until(page, "() => document.querySelector('#ranges [data-range=\"all\"]').getAttribute('aria-pressed') === 'true'")
-        assert page.locator('#lead').text_content() == '全部记录里，共记下'
-        assert page.locator('#num').text_content() == '8'
-        assert page.locator('#unit').text_content() == '次准备与推进。'
-        assert page.locator('#film').is_visible()
-
-        page.click('#ranges [data-range="90d"]')
-        wait_until(page, "() => document.querySelector('#ranges [data-range=\"90d\"]').getAttribute('aria-pressed') === 'true'")
-        assert page.locator('#lead').text_content() == '最近 90 天，共记下'
-        assert page.locator('#num').text_content() == '7'
-
-        # 揭开 90d 后挑两件事对比。
-        page.click('.turn')
-        wait_until(page, "() => document.querySelector('#desk').classList.contains('revealed')")
-        wait_until(page, "() => document.querySelector('#film').hidden === true")
-        page.click('#action')
-        page.wait_for_selector('#compare[open]')
-        assert page.locator('#compare').is_visible()
-        assert page.locator('.pair select').count() == 2
-        option_count = page.locator('.pair select').first.locator('option').count()
-        assert option_count >= 2
-        first_text = page.locator('.pair article').first.locator('strong').text_content()
-        second_before = page.locator('.pair article').nth(1).locator('strong').text_content()
-        assert '准备' in first_text and '推进' in first_text
-        page.locator('.pair select').nth(1).select_option(index=0)
-        wait_until(page, "(before) => document.querySelectorAll('.pair article strong')[1].textContent !== before",
-                   arg=second_before)
-        assert '准备' in page.locator('.pair article').nth(1).locator('strong').text_content()
-        page.click('#prefill')
-        page.wait_for_selector('#pledges[open]')
-        prefill_title = page.locator('#betForm [name="title"]').input_value()
-        assert prefill_title and prefill_title != ''
-
-        # 离线页提交只做当前页面预览，并提示如何长久保存。
-        page.fill('#betForm [name="deadline"]', (today + dt.timedelta(days=5)).isoformat())
-        page.fill('#betForm [name="win_criteria"]', '做出三个样品')
-        page.fill('#betForm [name="stop_criteria"]', '两周没人回复就停')
-        page.fill('#betForm [name="first_ship"]', '先寄出一个粗版')
-        page.click('#betForm button.primary')
-        wait_until(page, "() => !document.querySelector('#toast').hidden && "
-                         "document.querySelector('#toast').textContent.includes('已在当前页面预览效果')")
-        toast_text = page.locator('#toast').text_content()
-        assert 'python wm.py open' in toast_text
-        assert prefill_title in page.locator('#bets').text_content()
-
-        # 离线搜索提示只是精选样本。
-        close_dialog(page, 'pledges')
-        page.click('nav button[data-open="search"]')
-        page.wait_for_selector('#search[open]')
-        assert '当前为离线精选样本' in page.locator('#scope').text_content()
-        assert 'python wm.py open' in page.locator('#scope').text_content()
-        page.fill('#lookup [name="q"]', '木盒')
-        page.wait_for_selector('#results .source')
-        result_text = page.locator('#results').text_content()
-        assert '木盒' in result_text and '月影假社' not in result_text
-
-        assert errors == []
-        assert all(url.startswith(('file:', 'data:')) for url in requests), requests
+        expect(page.locator('dialog[open]')).to_contain_text('onerror=window.__xss=1')
+        assert not page.locator('dialog img').count() and page.evaluate('window.__xss') is None
+        page.keyboard.press('Escape')
+        expect(page.locator('#num')).to_have_text('7')
+        page.locator('.turn').click()
+        expect(page.locator('#film')).to_be_hidden()
+        expect(page.locator('#num')).to_have_text('2')
+        page.locator('#restore').click()
+        for name, count in [('全部', '8'), ('近 90 天', '7')]:
+            page.locator('#ranges button').click()
+            page.get_by_role('button', name=name, exact=True).click()
+            expect(page.locator('#num')).to_have_text(count)
+        page.locator('#action').click()
+        page.get_by_role('button', name='选两件对比').click()
+        expect(page.locator('.pair select')).to_have_count(2)
+        expect(page.locator('.pair strong').first).to_contain_text('准备')
+        page.locator('.pair select').last.select_option(index=1)
+        assert page.locator('.pair select').last.input_value() == '1'
+        page.keyboard.press('Escape')
+        page.locator('[data-act=plans]').click()
+        expect(page.locator('dialog[open]')).to_contain_text('wm.py open')
+        assert not page.locator('[data-act=new]').count()
+        page.keyboard.press('Escape')
+        page.keyboard.press('/')
+        page.fill('#query', '木盒')
+        expect(page.locator('#hits')).to_contain_text('木盒')
+        assert '月影假社' not in page.locator('#hits').inner_text()
+        assert not errors and all(url.startswith(('file:', 'data:')) for url in requests)
         browser.close()
 
 
 @requires_web
 def test_playwright_live_server_workflow_persists(box):
-    playwright = pytest.importorskip('playwright.sync_api')
-    site = build_site(box)
-    today = site['today']
-    errors, requests = [], []
-    with running_server(box) as srv:
-        with playwright.sync_playwright() as pw:
-            browser = pw.chromium.launch()
-            page = browser.new_page()
-            page.on('console', lambda msg: errors.append('console: ' + msg.text) if msg.type == 'error' else None)
-            page.on('pageerror', lambda exc: errors.append('pageerror: ' + str(exc)))
-            page.on('request', lambda req: requests.append(req.url))
-            page.goto(srv.origin + '/')
-            page.wait_for_selector('#words .word')
+    from playwright.sync_api import sync_playwright, expect
+    build_site(box)
+    with running_server(box) as srv, sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        errors, requests = [], []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('request', lambda req: requests.append(req.url))
+        page.goto(srv.origin)
 
-            # 1. 在界面表单里新增当前计划。
-            page.click('nav button[data-open="pledges"]')
-            page.wait_for_selector('#pledges[open]')
-            page.click('#newBet summary')
-            page.fill('#betForm [name="title"]', '测试新计划：寄出木盒')
-            page.fill('#betForm [name="deadline"]', (today + dt.timedelta(days=7)).isoformat())
-            page.fill('#betForm [name="win_criteria"]', '收到三条试用反馈')
-            page.fill('#betForm [name="stop_criteria"]', '两周没人回复就停')
-            page.fill('#betForm [name="first_ship"]', '先寄出三个粗版木盒')
-            page.click('#betForm button.primary')
-            wait_until(page, "() => !document.querySelector('#toast').hidden && "
-                             "document.querySelector('#toast').textContent.includes('已加入当前计划')")
-            wait_until(page, "() => document.querySelector('#count').textContent.includes('(1)')")
-            bets = read_jsonl(box.data / 'bets.jsonl')
-            added = next(r for r in bets if r['title'] == '测试新计划：寄出木盒')
-            assert added['status'] == 'active' and added['theme'] == ''
-            assert added['first_ship'] == '先寄出三个粗版木盒'
-            assert '测试新计划：寄出木盒' in page.locator('#bets').text_content()
+        def click(action):
+            page.locator(f'[data-act="{action}"]').first.click()
 
-            # 2. 在界面里结算这张计划。
-            sheet = page.locator('#bets article.sheet', has_text='测试新计划：寄出木盒').first
-            sheet.locator('details summary').click()
-            sheet.locator('textarea[name="result"]').fill('寄出后收到两条试用反馈')
-            sheet.locator('select[name="outcome"]').select_option('continue')
-            sheet.locator('form button.primary').click()
-            wait_until(page, "() => !document.querySelector('#toast').hidden && "
-                             "document.querySelector('#toast').textContent.includes('已记录结果')")
-            settled = next(r for r in read_jsonl(box.data / 'bets.jsonl') if r['id'] == added['id'])
-            assert settled['status'] == 'continue' and settled['result'] == '寄出后收到两条试用反馈'
-            assert '寄出后收到两条试用反馈' in page.locator('#bets').text_content()
-
-            # 3. 想开新坑先查旧账，然后放入先放一放清单。
-            page.fill('#ideaForm [name="idea"]', '木盒')
-            page.click('#ideaForm button')
-            page.wait_for_selector('#check:not([hidden])')
-            assert page.locator('#proposal').text_content() == '木盒'
-            history_text = page.locator('#history').text_content()
-            assert '以前提过的事' in history_text and '木盒' in history_text
-            assert page.locator('#history .source').count() >= 1
-            until = (today + dt.timedelta(days=10)).isoformat()
-            page.fill('#freezeForm [name="until"]', until)
-            page.click('#freezeForm button.primary')
-            page.wait_for_selector('#drawer[open]')
-            wait_until(page, "() => !document.querySelector('#toast').hidden && "
-                             "document.querySelector('#toast').textContent.includes('已加入暂缓清单')")
-            freezes = read_jsonl(box.data / 'freeze_list.jsonl')
-            frozen = next(r for r in freezes if r['title'] == '木盒')
-            assert frozen['mode'] == 'pause' and frozen['status'] == 'paused' and frozen['until'] == until
-            drawer_text = page.locator('#freezes').text_content()
-            assert '木盒' in drawer_text and '暂停中' in drawer_text
-            close_dialog(page, 'drawer')
-
-            # 4. 在镜中来信里划掉一句判断，并补记线下事实。
-            page.click('nav button[data-open="letter"]')
-            page.wait_for_selector('#letter[open]')
-            claim = page.locator('#claims article.section', has_text='你说要把木盒做完').first
-            claim.locator('button.claim').click()
-            claim.locator('button', has_text='这句说得不对').click()
-            offline_fact = '实际情况是上周已经寄出样木盒，并收到两条反馈'
-            claim.locator('textarea[name="offline_fact"]').fill(offline_fact)
-            claim.locator('form button.primary').click()
-            wait_until(page, "() => !document.querySelector('#toast').hidden && "
-                             "document.querySelector('#toast').textContent.includes('已划掉这句判断')")
-            page.wait_for_selector('#claims .claim.crossed')
-            assert page.locator('#claims').text_content().find(offline_fact) >= 0
-            insights = {r['id']: r for r in read_jsonl(box.profile / 'insights.jsonl')}
-            assert insights['ins-1']['status'] == 'dismissed' and offline_fact in insights['ins-1']['reply']
-            assert insights['ins-1']['reply'] == insights['ins-1']['user_reply']
-            written = read_jsonl(box.data / 'user_writebacks.jsonl')
-            assert any(r['msg'] == offline_fact and r['topic'] == '纠正' and r['source'] == 'desk'
-                       and r['ref'].startswith('页面更正：ins-1') for r in written)
-            assert offline_fact in page.locator('#facts').text_content()
-
-            offline2 = '线下又补记：朋友已经试用木盒一周'
-            page.fill('#extra [name="date"]', today.isoformat())
-            page.fill('#extra [name="topic"]', '木盒')
-            page.fill('#extra [name="msg"]', offline2)
-            page.click('#extra button.primary')
-            wait_until(page, "() => !document.querySelector('#toast').hidden && "
-                             "document.querySelector('#toast').textContent.includes('已经补进信里了')")
-            wait_until(page, "(text) => document.querySelector('#facts').textContent.includes(text)", arg=offline2)
-            written = read_jsonl(box.data / 'user_writebacks.jsonl')
-            assert any(r['msg'] == offline2 and r['topic'] == '木盒' and r['date'] == today.isoformat()
-                       for r in written)
-
-            # 5. 全库搜索原话。
-            close_dialog(page, 'letter')
-            page.click('nav button[data-open="search"]')
-            page.wait_for_selector('#search[open]')
-            assert '条聊天原话里查找' in page.locator('#scope').text_content()
-            page.fill('#lookup [name="q"]', '木盒')
-            page.wait_for_selector('#results .source')
-            results_text = page.locator('#results').text_content()
-            assert '木盒' in results_text and '找到' in results_text
-            assert '月影假社' not in results_text
-
-            # 6. 刷新页面后确认所有改动仍然生效。
-            page.reload()
-            wait_until(page, "() => document.querySelector('#count').textContent.includes('当前计划')")
-            page.click('nav button[data-open="pledges"]')
-            page.wait_for_selector('#pledges[open]')
-            bets_text = page.locator('#bets').text_content()
-            assert '测试新计划：寄出木盒' in bets_text and '继续做' in bets_text and '寄出后收到两条试用反馈' in bets_text
-            close_dialog(page, 'pledges')
-            page.click('nav button[data-open="drawer"]')
-            page.wait_for_selector('#drawer[open]')
-            assert '木盒' in page.locator('#freezes').text_content()
-            assert '暂停中' in page.locator('#freezes').text_content()
-            close_dialog(page, 'drawer')
-            page.click('nav button[data-open="letter"]')
-            page.wait_for_selector('#letter[open]')
-            facts_text = page.locator('#facts').text_content()
-            assert offline_fact in facts_text and offline2 in facts_text
-            assert '你说要把木盒做完' not in page.locator('#claims').text_content()
-            assert page.evaluate('DESK_DATA.letter.claims.map(c => c.id)').count('ins-1') == 0
-
-            assert errors == [], errors
-            assert all(url.startswith(srv.origin) or url.startswith('data:') for url in requests), requests
-            browser.close()
+        click('plans')
+        click('new')
+        page.fill('#task', '测试新计划：寄出木盒')
+        page.fill('#step', '先寄出三个粗版木盒')
+        page.fill('#proof', '收到三条试用反馈')
+        page.fill('#pause', '两周没进展就停')
+        click('addPlan')
+        expect(page.locator('[data-act=plans] em')).to_have_text('1')
+        added, = read_jsonl(box.data / 'bets.jsonl')
+        assert added['status'] == 'active' and added['first_ship'] == '先寄出三个粗版木盒'
+        click('plans')
+        click('settle')
+        page.fill('#result', '寄出后收到两条试用反馈')
+        click('finish')
+        expect(page.locator('[data-act=plans] em')).to_have_text('0')
+        settled, = read_jsonl(box.data / 'bets.jsonl')
+        assert settled['status'] == 'continue' and settled['result'] == '寄出后收到两条试用反馈'
+        click('idea')
+        page.fill('#thought', '木盒')
+        click('check')
+        expect(page.locator('#verdict .source').first).to_contain_text('木盒')
+        click('shelve')
+        until = (dt.date.today() + dt.timedelta(days=10)).isoformat()
+        page.fill('#due', until)
+        click('addHold')
+        expect(page.locator('[data-act=holds] em')).to_have_text('1')
+        frozen, = read_jsonl(box.data / 'freeze_list.jsonl')
+        assert frozen['mode'] == 'pause' and frozen['status'] == 'paused' and frozen['until'] == until
+        page.reload()
+        click('plans')
+        expect(page.locator('dialog[open]')).to_contain_text(settled['result'])
+        page.keyboard.press('Escape')
+        click('holds')
+        expect(page.locator('dialog[open]')).to_contain_text('木盒')
+        click('recover')
+        expect(page.locator('[data-act=holds] em')).to_have_text('0')
+        assert read_jsonl(box.data / 'freeze_list.jsonl')[0]['status'] == 'woken'
+        page.keyboard.press('/')
+        page.fill('#query', '木盒')
+        expect(page.locator('#hits mark').first).to_have_text('木盒')
+        assert '月影假社' not in page.locator('#hits').inner_text()
+        assert not errors and all(url.startswith((srv.origin, 'data:')) for url in requests)
+        browser.close()
 
 
 # ===== 5. 日常白话与零抽象护栏 =====
 
 def test_plain_language_and_no_local_paths(box):
+    core_docs = [
+        'data-locations.md',
+        'privacy-rules.md',
+        'ingest-protocol.md',
+        'distill-report-protocol.md',
+        'review-session-protocol.md',
+        'writeback-protocol.md',
+    ]
     docs = [
         SKILL / 'SKILL.md',
         SKILL / 'README.md',
         SKILL / 'references/PRODUCT_GUIDE.md',
-        SKILL / 'references/roadmap.md',
-        SKILL / 'assets/templates/VISUAL_DESIGN.md',
+        *(SKILL / 'references' / name for name in core_docs),
     ]
-    targets = [TEMPLATE] + docs
+    docs.append(SKILL / 'assets/desk/VISUAL_DESIGN.md')
+    targets = MODULES + docs
     for path in targets:
         assert path.is_file(), path
+    skill_text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
+    for command in ('wm.py open', 'render.py all', 'wm.py sync', 'wm.py story',
+                    'wm.py shelved', 'wm.py memory', 'wm.py letter'):
+        assert command in skill_text, command
+    for dead in ('init-protocol.md', 'distill-prompts.md', 'portrait-template.md',
+                 'habits-template.md', 'query-protocol.md', 'mirror-protocol.md',
+                 'mirror-letter-protocol.md', 'new-idea-gate-protocol.md',
+                 'roadmap.md', 'index.html', 'ai-eyes.html'):
+        assert dead not in skill_text, dead
+    core_paths = [SKILL / 'references' / name for name in core_docs]
+    for dead_ref in ('init-protocol.md', 'distill-prompts.md', 'portrait-template.md',
+                     'habits-template.md', 'query-protocol.md', 'mirror-protocol.md',
+                     'mirror-letter-protocol.md', 'new-idea-gate-protocol.md', 'roadmap.md'):
+        for path in core_paths:
+            assert dead_ref not in path.read_text(encoding='utf-8'), (path.name, dead_ref)
     banned = ['印刷工作台', '桌边约定', '空白新念头纸', '封存抽屉', '落盘', '收口', '打穿']
     for path in targets:
         text = path.read_text(encoding='utf-8')
@@ -1414,7 +1254,7 @@ def test_plain_language_and_no_local_paths(box):
         # 复用技能自带的隐私扫描口径，确认没有邮箱、手机号、密钥等泄漏。
         import _privacy
         assert _privacy.scan_privacy(text, []) == [], path.name
-    template = TEMPLATE.read_text(encoding='utf-8')
+    template = '\n'.join(p.read_text(encoding='utf-8') for p in MODULES)
     # 离线模板不引用外部脚本、样式或图片。
     assert not re.search(r'<script[^>]+src=|<link[^>]+href=|@import|url\(\s*["\']?https?://', template, re.I)
     assert not re.search(r'\bfetch\(\s*["\']https?://', template)

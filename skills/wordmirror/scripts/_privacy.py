@@ -31,25 +31,60 @@ def _terms(values):
                 yield word.strip()
 
 
+class RedactionError(ValueError):
+    pass
+
+
 def load_redact_list(data_dir):
-    try:
-        data = json.loads((Path(data_dir) / 'layers/redact_list.json').read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        data = []
-    words = list(_terms(data))
-    plain = Path(data_dir) / 'privacy/redact.txt'
-    if plain.is_file():
-        for line in plain.read_text(encoding='utf-8-sig').splitlines():
-            word = line.strip()
-            if word and not word.startswith('#'):
-                words.append(word)
+    words = []
+
+    def collect(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ('$comment', '底线规则') and isinstance(item, str):
+                    continue
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+        elif isinstance(value, str) and value.strip() and '\0' not in value:
+            value.encode('utf-8')
+            words.append(value.strip())
+        else:
+            raise ValueError
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError
+        return dict(pairs)
+
+    for name in ('layers/redact_list.json', 'privacy/redact.txt'):
+        path = Path(data_dir) / name
+        try:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            text = path.read_text(encoding='utf-8-sig')
+            if '\0' in text:
+                raise ValueError
+            if name.endswith('.json'):
+                data = json.loads(text, object_pairs_hook=unique)
+                if not isinstance(data, (dict, list)):
+                    raise ValueError
+                collect(data)
+            else:
+                words.extend(s for s in map(str.strip, text.splitlines()) if s and not s.startswith('#'))
+        except (OSError, ValueError, RecursionError):
+            raise RedactionError(f'脱敏清单 {name} 损坏或无法读取，请修复后重试。') from None
     return list(dict.fromkeys(words))
 
 
 _MACHINE_FIELDS = frozenset('''id bet_id freeze_id claim_id target_claim_id op_id theme_id msg_id sid status mode kind
     icon outcome source_type date deadline until settled_at created_at generated_at range overdue due ok error_code
     left_id right_id archiveUrl eyesUrl exportUrl token role seq highlight theme updated_at wake_date quote_date
-    data_latest_date date_label from to emphasis _scope'''.split())
+    data_latest_date date_label from to emphasis _scope letter_id rebuttal_id card_id story_id idea_id
+    resolved_msg_id saved_at signature correction_sig'''.split())
 HIDDEN_REPORT = '已启用来源排除，旧报告内容已暂隐，重新生成后展示'
 
 

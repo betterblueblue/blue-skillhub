@@ -84,7 +84,7 @@ class PipelineSmokeTest(unittest.TestCase):
         self.assertIn('flip', types)    # blog 从重做到砍掉评论区应产出 flip 线索
 
     def test_render_script_and_strict_self_check(self):
-        """验证新版 render.py 解析协议无断层、沉浸页注入 eyes_script.json、以及 self_check --strict 全绿。"""
+        """验证新版单页注入工具对谈、兼容旧工具卡数据，并通过严格自检。"""
         self._step('dedup.py')
         self._step('build_session_cards.py')
         self._step('compute_stats.py')
@@ -121,18 +121,19 @@ class PipelineSmokeTest(unittest.TestCase):
         }, open(os.path.join(prof, 'eyes_script.json'), 'w', encoding='utf-8'), ensure_ascii=False)
 
         self._step('render.py', ['all'])
-        idx_html = open(os.path.join(self.root, 'products', 'html', 'index.html'), encoding='utf-8').read()
-        eyes_html = open(os.path.join(self.root, 'products', 'html', 'ai-eyes.html'), encoding='utf-8').read()
-
-        # 验证关键修复项全部生效
-        self.assertIn('回到你说过的话。', idx_html)
-        self.assertNotIn('回到我说过的话', idx_html)
-        self.assertIn('用来拍板和较真的搭档', idx_html)       # ### 工具名：称呼 被排行条正确提取
-        self.assertIn('主要用来', idx_html)                     # 主要在干 字段正确识别
-        self.assertIn('在这里怎么说话', idx_html)               # 怎么说话 字段正确识别
-        self.assertIn('q-eyebrow', idx_html)                    # noticed.md 引文已卡片化
-        self.assertIn('先给最小验证方案', idx_html)              # 同一小节第二组纠错/对照不再静默丢失
-        self.assertIn('ta 一嫌啰嗦就喊“说人话”', eyes_html)     # 定制群聊剧本已注入沉浸页
+        sys.path.insert(0, SCRIPTS)
+        self.addCleanup(sys.path.remove, SCRIPTS)
+        import _desk
+        html = open(os.path.join(self.root, 'products', 'html', 'desk.html'), encoding='utf-8').read()
+        data = json.JSONDecoder().raw_decode(html.split('const DESK_DATA = ', 1)[1])[0]
+        self.assertIn('ta 一嫌啰嗦就喊“说人话”', str(data['perspectives']['dialogues']))
+        self.assertTrue(data['chronicle']['stories'])
+        cards = _desk.build_desk_data(self.root, 'all')['ai_eyes']
+        agent = next(a for a in cards['agents'] if a['id'] == 'claude-code')
+        self.assertEqual(agent['nickname'], '用来拍板和较真的搭档')
+        self.assertIn('定边界和挑刺', agent['role'])
+        self.assertIn('长句直给', agent['style'])
+        self.assertIn('先给最小验证方案', cards['misreads'][1]['ai_say'])
 
         # 严格模式自检必须退出 0
         self._step('self_check.py', ['--strict'])

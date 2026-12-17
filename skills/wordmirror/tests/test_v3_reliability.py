@@ -270,9 +270,9 @@ def stats_snapshot(box):
             for p in box.data.glob('stats_*.json')}
 
 
-def eyes_data(box):
-    html = (box.html / 'ai-eyes.html').read_text(encoding='utf-8')
-    return json.JSONDecoder().raw_decode(html.split('const D = ', 1)[1])[0]
+def desk_data(box):
+    html = (box.html / 'desk.html').read_text(encoding='utf-8')
+    return json.JSONDecoder().raw_decode(html.split('const DESK_DATA = ', 1)[1])[0]
 
 
 def test_archive_to_strict_report(box):
@@ -290,8 +290,10 @@ def test_archive_to_strict_report(box):
     assert any(c['type'] == 'say_do' for c in load(box.data / 'materials_insights.json'))
     profile(box)
     run('render', 'all')
-    assert QUESTIONS[2] in (box.html / 'index.html').read_text(encoding='utf-8')
-    assert eyes_data(box)['mirror'][0]['t'] == QUESTIONS[0]
+    data = desk_data(box)
+    nodes = data['chronicle']['stories'][0]['nodes']
+    assert [n['excerpt'] for n in nodes] == QUESTIONS
+    assert data['perspectives']['dialogues'][1]['text'] == '只留北斗'
     assert '无法验证 0' in run('check_quotes', '--strict')
     before = stats_snapshot(box)
     assert {'stats_agents.json', 'stats_fingerprint.json', 'stats_wordfreq.json'} <= before.keys()
@@ -302,7 +304,7 @@ def test_archive_to_strict_report(box):
     git_line = next(line for line in output.splitlines() if '写回文件未进 git' in line)
     assert git_line.strip().startswith('!') and '跳过' in git_line
     if web:
-        assert '2 页零JS错误' in output
+        assert '1 页双态零JS错误' in output
 
 
 @pytest.fixture
@@ -372,7 +374,7 @@ def test_dismissed_not_on_index(box):
     jsonl(box.profile / 'insights.jsonl', [dict(status='dismissed', fact='星图已过时'),
                                            dict(status='active', fact='星图需更新')])
     run('render', 'all')
-    index = (box.html / 'index.html').read_text(encoding='utf-8')
+    index = (box.html / 'desk.html').read_text(encoding='utf-8')
     assert '星图需更新' in index and '星图已过时' not in index
 
 
@@ -383,16 +385,17 @@ def test_auto_sampling_and_share_privacy(box):
     jsonl(box.data / 'corpus_dedup.jsonl', items)
     dump(box.data / 'layers/redact_list.json', {'names': [blocked]})
     run('render', 'all')
-    data = eyes_data(box)
-    assert data['auto_sampled'] and data['sampling_note'] == '脚本抽样（未经人工精选）'
-    assert not data['group_chat'] and [p['text'] for p in data['phrases_raw']] == [safe]
-    assert {a['id'] for a in data['agents']} == {'cursor', 'codex'}
+    data = desk_data(box)['perspectives']
+    profiles = {a['tool']: a for a in data['tool_profiles']}
+    assert not data['dialogues'] and profiles['codex']['quote'] == safe
+    assert set(profiles) == {'cursor', 'codex'}
     assert once not in str(data) and blocked not in str(data)
-    assert next(a for a in data['agents'] if a['id'] == 'cursor')['sample']['d'] == ''
+    assert profiles['cursor']['quote'] == ''
     dump(box.profile / 'eyes_script.json', {'group_chat': [dict(kind='me', text='来自' + blocked, fact=blocked)]})
     run('render', 'all')
-    chat = eyes_data(box)['group_chat']
-    assert chat == [dict(kind='me', text='来自[已脱敏]', fact='[已脱敏]')]
+    chat, = desk_data(box)['perspectives']['dialogues']
+    assert chat['speaker'] == '我' and chat['text'] == chat['safe_share_text'] == '来自[已脱敏]'
+    assert blocked not in str(chat)
 
 
 def test_line_wall_and_unabridged_index(box):
@@ -401,30 +404,27 @@ def test_line_wall_and_unabridged_index(box):
     write(box.profile / 'lines.md', '## 星图 · 还在走\n' + ''.join(
         f'- {d} 「星图第{i}页」\n' for i, d in enumerate(days, 1)))
     run('render', 'all')
-    line, = eyes_data(box)['lines']
+    import render
+    line, = render._eyes_lines(box.data)
+    assert desk_data(box)['chronicle']['stories'][0]['message_count'] == 8
     assert [f['d'] for f in line['facts']] == days[:6]
     record, = rows(box.profile / 'lines.jsonl')
     assert record['last_date'] == days[-1]
 
 
-def test_export_and_calendar_templates():
-    templates = SKILL / 'assets/templates'
-    eyes = (templates / 'ai_eyes.html').read_text(encoding='utf-8')
-    export = eyes.split("$('#wx-save').onclick", 1)[1].split('c.toBlob', 1)[0]
-    keep = re.search(r'const keep = (L\.filter\(.*?\));', export)[1]
-    assert "!items[i].classList.contains('pending')" in keep and 'keep.map(' in export
-    shell = (templates / 'read_shell.html').read_text(encoding='utf-8')
-    calendar = shell.split('var startParts =', 1)[1].split('var ym =', 1)[0]
+def test_export_and_calendar_modules():
+    work = (SKILL / 'assets/desk/work.js').read_text(encoding='utf-8')
+    calendar = work[work.index('function dayAfter'):work.index('const dueField')]
+    keep = re.search(r'const selected = (cards\(\)\.filter\(.*?\));', work)[1]
     assert 'setDate(' in calendar and '86400000' not in calendar
+    assert 'm.enabled && !m.dismissed' in keep
     if shutil.which('node'):
-        # 执行模板原句，跨过纽约冬令时切换那天，不能把 11 月 1 日算两遍。
         js = """
-        const L = ['可见','未显示','已划掉'];
-        const items = ['', 'pending', 'off'].map(k => ({classList:{contains:x=>x===k}}));
-        const S = {start:'2026-10-31'};
-        var startParts = """ + calendar + '\nconsole.log(JSON.stringify([' + keep + ', dateOf(2).getDate()]));'
+        const cards = () => [{enabled:true},{enabled:false},{enabled:true,dismissed:true}];
+        const Date = class extends globalThis.Date {constructor(){super(2026,9,31)}};
+        """ + calendar + '\nconsole.log(JSON.stringify([' + keep + ', dayAfter(2)]));'
         actual = subprocess.check_output(['node', '-e', js], env=dict(os.environ, TZ='America/New_York'))
-        assert json.loads(actual) == [['可见'], 2]
+        assert json.loads(actual) == [[{'enabled': True}], '2026-11-02']
 
 
 def test_sync_whitelist_only(tmp_path, box):

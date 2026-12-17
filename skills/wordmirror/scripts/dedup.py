@@ -1,6 +1,6 @@
 """仅合并同工具、同会话、同日的重复导入。"""
 import os
-import re
+from pathlib import Path
 from collections import Counter
 
 import _common as common
@@ -13,23 +13,25 @@ DST = os.path.join(DATA, 'corpus_dedup.jsonl')
 def main():
     if not os.path.isfile(SRC):
         raise FileNotFoundError(SRC)
-    seen, out = set(), []
-    rows, skipped = common.read_jsonl(SRC)
+    with common.merge_lock(Path(SRC).parent):
+        _dedup(Path(SRC).parent.parent)
+
+
+def _dedup(home):
+    aliases = common.load_msg_id_aliases(home, strict=True)
+    rows = common.read_source_ledger(SRC, fail_fast=True)
     sequence = Counter()
     for row in rows:
         agent, sid, date = row.get('agent'), row.get('sid'), row.get('date')
-        session = ('sid', sid) if sid else ('proj', row.get('proj'))
-        key = (agent, session, date, re.sub(r'\s+', '', row['msg']))
         sequence[agent, sid] += 1
-        if key in seen:
-            continue
-        seen.add(key)
         seq = row.setdefault('seq', sequence[agent, sid])
         if not row.get('msg_id'):
             row['msg_id'] = common.make_msg_id(agent, 'user', date, sid, seq, row['msg'])
-        out.append(row)
-    if skipped:
-        print('警告：语料中有 %d 行坏行已跳过。' % skipped)
+    out = list(common.unique_messages(rows, aliases))
+    for row in out:
+        aliases.pop(row['msg_id'], None)
+    if aliases or common.msg_id_aliases_path(home).exists():
+        common.save_msg_id_aliases(home, aliases)
     common.atomic_write_jsonl(DST, out)
     print('去重：%d 条 → %d 条' % (len(rows), len(out)))
 

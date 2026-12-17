@@ -6,6 +6,11 @@
 
 记账 / 写回（只走命令，保证格式对、坏行拦得住）：
     python wm.py open [--port 0] [--no-browser]   打开仅本机可用的行动复盘
+    python wm.py sync [--full]   手动更新来龙去脉
+    python wm.py memory list / add / toggle / edit / dismiss / export   查看、修改或导出 AI 记忆卡
+    python wm.py letter list / save / remove / restore / rebut   收藏、移出或反驳阶段来信
+    python wm.py story list / show / merge / split / edit / exclude / undo   查阅和纠正事项
+    python wm.py shelved list / drop / promote   查看、放下或重新开始搁置想法
     python wm.py promise           看说过要做的事
     python wm.py promise add 要做的事 / promise done 关键词 / promise drop 关键词
     python wm.py wb add "事实" --topic 主题 [--agent 工具名] [--kind decision --reason 理由 --revisit 重开条件]  记下一条确认过的事
@@ -422,24 +427,16 @@ def cmd_ctx(args):
     if opt.around < 0:
         parser.error('--around 不能为负数')
 
-    sessions = {}
-    hit = None
-    for role, name in [('用户', 'corpus_dedup.jsonl'), ('AI', 'ai_messages.jsonl')]:
-        rows, _ = read_jsonl(os.path.join(DATA, name))
-        for row in rows:
-            agent = norm_agent(row.get('agent'))
-            if opt.agent and agent != opt.agent:
-                continue
-            key = agent, str(row.get('sid', ''))
-            sessions.setdefault(key, []).append((role, row))
-            if row.get('msg_id') == opt.target:
-                hit = key
-    keys = [hit] if hit else [k for k in sessions if k[1] == opt.target]
+    from _desk import context_sessions
+    from _privacy import Privacy
+    policy = Privacy(DATA)
+    sessions, hit = context_sessions(DATA, policy, agent=opt.agent, msg_id=opt.target)
+    keys = list(sessions) if hit else [k for k in sessions if k[1] == opt.target]
     if not keys:
         keys = [k for k in sessions if k[1].startswith(opt.target)]
     shown = False
     for key in keys:
-        items = sessions[key]
+        items = [('用户' if row['role'] == 'user' else 'AI', row) for row in sessions[key]]
         # 两份语料各自编号，同号时用户在前。旧数据按各自文件里的先后顺序交替展示。
         numbered = all(str(r.get('seq')).isdigit() for _, r in items)
         if numbered:
@@ -453,13 +450,13 @@ def cmd_ctx(args):
         for role, row in items:
             if not turns or role == '用户':
                 turns.append([])
-            target = row.get('msg_id') == opt.target if hit else not opt.date or row.get('date') == opt.date
+            target = row['msg_id'] == hit if hit else not opt.date or row['date'] == opt.date
             turns[-1].append((role, row, target))
         matches = [i for i, turn in enumerate(turns) if any(p[2] for p in turn)]
         if not matches:
             continue
         shown = True
-        print('=== %s | sid=%s ===' % key)
+        print(policy.clean('=== %s | sid=%s ===' % key))
         if not numbered:
             print('缺少顺序号，按各文件原始顺序并列，无法确认实际对应关系。')
         start = 0 if opt.all else max(0, matches[0] - opt.around)
@@ -468,7 +465,7 @@ def cmd_ctx(args):
             for role, row, target in turn:
                 print('%s 第%d轮 [%s] seq=%s msg_id=%s %s | %s' % (
                     '→' if target else ' ', i, role, row.get('seq', '-'), row.get('msg_id', '-'),
-                    row.get('date', ''), row.get('msg', '')))
+                    row.get('date', ''), policy.clean(row['msg'])))
     if not shown:
         sys.exit('找不到符合条件的会话或消息：%s' % opt.target)
 
@@ -758,6 +755,159 @@ def _actions(cmd, args):
         _show_actions(result)
 
 
+def _chronicle(cmd, args):
+    import uuid
+    import _chronicle as engine
+    parser = _ActionParser(prog='wm.py ' + cmd, allow_abbrev=False)
+    if cmd == 'sync':
+        parser.add_argument('--full', action='store_true')
+        report = engine.sync_chronicle(BASE, full=parser.parse_args(args).full)
+        mode = '全量' if report['mode'] == 'full' else '增量'
+        print(f"{mode}更新：重算 {len(report['recomputed_stories'])} 件，未变动 {len(report['unchanged_stories'])} 件，"
+              f"耗时 {report['elapsed_ms']} 毫秒。")
+        return
+    sub = parser.add_subparsers(dest='action', required=True)
+    listing = sub.add_parser('list')
+    if cmd == 'shelved':
+        listing.add_argument('--as-of', type=_action_date)
+        sub.add_parser('drop').add_argument('idea_id')
+        promote = sub.add_parser('promote', allow_abbrev=False)
+        promote.add_argument('idea_id')
+        promote.add_argument('--step', required=True)
+        promote.add_argument('--due', required=True, type=_action_date)
+        promote.add_argument('--proof', default='')
+    else:
+        sub.add_parser('show').add_argument('story_id')
+        merge = sub.add_parser('merge')
+        merge.add_argument('source_story_id')
+        merge.add_argument('target_story_id')
+        split = sub.add_parser('split')
+        split.add_argument('story_id')
+        split.add_argument('msg_id')
+        edit = sub.add_parser('edit', allow_abbrev=False)
+        edit.add_argument('story_id')
+        edit.add_argument('--summary', required=True)
+        edit.add_argument('--title', default=argparse.SUPPRESS)
+        exclude = sub.add_parser('exclude', allow_abbrev=False)
+        exclude.add_argument('item_id')
+        exclude.add_argument('--msg-id', default='')
+        exclude.add_argument('--reason', default='')
+        sub.add_parser('undo').add_argument('target_op_id')
+    fields = vars(parser.parse_args(args))
+    action = fields.pop('action')
+    if action in ('list', 'show'):
+        view = engine.get_chronicle_view(BASE, as_of=fields.get('as_of'))
+        if cmd == 'shelved':
+            ideas = [i for i in view['shelved_ideas'] if i['status'] == 'active']
+            if not ideas:
+                print('没有待处理的搁置想法。')
+            for idea in ideas:
+                print(idea['idea_id'], idea['title'], f"聊过 {idea['chat_count']} 次，停了 {idea['idle_days']} 天。")
+            return
+        stories = view['stories']
+        if action == 'show':
+            stories = [s for s in stories if s['story_id'] == fields['story_id']]
+            if not stories:
+                raise ValueError('没有找到这件事。')
+        if not stories:
+            print('还没有可展示的事项。')
+        for story in stories:
+            print(story['story_id'], story['title'], story['status'], story['summary'])
+            if action == 'show':
+                for node in story['nodes']:
+                    print(node['date'], node['stage'], node['tool'], node['msg_id'], node['excerpt'])
+        return
+    if action == 'undo':
+        result = engine.undo_correction(BASE, fields['target_op_id'])
+        print('已撤销操作：', result['target_op_id'])
+        return
+    actions = dict(merge='merge_story', split='split_node', edit='edit_summary', exclude='exclude_result',
+                   drop='shelved_drop', promote='shelved_promote')
+    result = engine.apply_correction(BASE, dict(fields, action=actions[action], op_id=uuid.uuid4().hex))
+    print('已保存，操作编号：', result['op_id'])
+    if 'bet_id' in result:
+        print('已转入当前计划，验真卡编号：', result['bet_id'])
+
+
+def _memory_command(cmd, args):
+    import uuid
+    import _memory as memory
+    parser = _ActionParser(prog='wm.py ' + cmd, allow_abbrev=False)
+    sub = parser.add_subparsers(dest='action', required=True)
+    listing = sub.add_parser('list', allow_abbrev=False)
+    if cmd == 'memory':
+        listing.add_argument('--scene', choices=memory.SCENES)
+        sub.add_parser('export', allow_abbrev=False).add_argument('--scene', required=True, choices=memory.SCENES)
+        add = sub.add_parser('add', allow_abbrev=False)
+        add.add_argument('--scene', required=True, choices=memory.PRIVATE)
+        add.add_argument('--text', required=True)
+        for name in ('toggle', 'edit', 'dismiss'):
+            change = sub.add_parser(name, allow_abbrev=False)
+            change.add_argument('card_id')
+            if name == 'toggle':
+                change.add_argument('--enabled', required=True, choices=('true', 'false'))
+            elif name == 'edit':
+                change.add_argument('--text', required=True)
+            else:
+                change.add_argument('--restore', action='store_true')
+    else:
+        listing.add_argument('--all', action='store_true')
+        save = sub.add_parser('save', allow_abbrev=False)
+        save.add_argument('--title', required=True)
+        save.add_argument('--date', type=_action_date, required=True)
+        save.add_argument('--body', required=True)
+        save.add_argument('--anchor', action='append', default=[])
+        for name in ('remove', 'restore', 'rebut'):
+            change = sub.add_parser(name, allow_abbrev=False)
+            change.add_argument('letter_id')
+            if name == 'rebut':
+                change.add_argument('--quote', required=True)
+                change.add_argument('--note', required=True)
+    fields = vars(parser.parse_args(args))
+    action = fields['action']
+    if action == 'export':
+        print(memory.export_memory_markdown(BASE, fields['scene']), end='')
+        return
+    if action == 'list':
+        if cmd == 'memory':
+            view = memory.get_memory_view(BASE, fields['scene'])
+            for scene, cards in view['scenes'].items():
+                print(memory.SCENES[scene])
+                for card in cards:
+                    status = '已划掉' if card['dismissed'] else '已勾选' if card['enabled'] else '未勾选'
+                    print(card['card_id'], status, card['text'])
+            if view['note']:
+                print(view['note'])
+        else:
+            letters = memory.list_letters(BASE, include_archived=fields['all'])
+            if not letters:
+                print('还没有收藏阶段来信。')
+            for row in letters:
+                print(row['letter_id'], row['date'], row['title'], '已移出' if row['archived'] else '')
+                print(row['body'])
+                for anchor in row['anchors']:
+                    print('原话：', anchor['quote'], anchor['resolved_msg_id'])
+                for reply in row['rebuttals']:
+                    print('对「' + reply['quote'] + '」的看法：', reply['note'])
+        return
+    fields['op_id'] = uuid.uuid4().hex
+    if cmd == 'memory':
+        if fields.pop('restore', False):
+            fields['action'] = 'restore'
+        if action == 'toggle':
+            fields['enabled'] = fields['enabled'] == 'true'
+        print('已保存 AI 记忆卡：', memory.apply_memory_action(BASE, fields)['card_id'])
+    else:
+        if action == 'save':
+            fields['anchors'] = []
+            for value in fields.pop('anchor'):
+                quote, sep, mid = value.rpartition('|')
+                if not sep:
+                    raise ValueError('请按“原话|msg_id”填写原话出处。')
+                fields['anchors'].append(dict(quote=quote, msg_id=mid))
+        print('已保存阶段来信的更改：', memory.apply_letter_action(BASE, fields)['letter_id'])
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -770,6 +920,10 @@ def main():
         parser.add_argument('--no-browser', action='store_true', help='只显示地址，不自动打开浏览器')
         opts = parser.parse_args(sys.argv[2:])
         _server.serve(DATA, port=opts.port, open_browser=not opts.no_browser, project_dir=os.getcwd())
+    elif cmd in ('memory', 'letter'):
+        _memory_command(cmd, sys.argv[2:])
+    elif cmd in ('sync', 'story', 'shelved'):
+        _chronicle(cmd, sys.argv[2:])
     elif cmd in ('freeze', 'bet', 'audit', 'gate'):
         _actions(cmd, sys.argv[2:])
     elif cmd in ('theme', 'review', 'insight'):

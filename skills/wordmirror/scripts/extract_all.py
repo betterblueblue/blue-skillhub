@@ -238,8 +238,11 @@ class SessionReader:
             seq = self.seq[sid]
             mid = common.make_msg_id(self.agent, self.role, date, sid, seq, msg)
             self.health['rows'] += 1
-            yield dict(agent=self.agent, date=date, proj=proj, sid=sid, msg=msg, msg_id=mid,
+            row = dict(agent=self.agent, date=date, proj=proj, sid=sid, msg=msg, msg_id=mid,
                        seq=seq, ts=ts, date_confidence=confidence, source_file=source)
+            if not self.ai:
+                row['msg_fp'] = common.message_fingerprint(row)
+            yield row
 
     def events(self, stream):
         agent, path = self.agent, self.path
@@ -549,28 +552,95 @@ def freshness_check():
     print('新鲜度对账：' + ('；'.join(warnings) if warnings else '各 agent 的会话文件和提取结果对得上。'))
 
 
-def _merge_key(row):
-    return (registry.norm_agent(row.get('agent')), str(row.get('date') or ''),
-            str(row.get('sid') or ''), str(row.get('msg') or ''))
+_merge_key = common.corpus_key
 
 
-def _merge_corpus(old_rows, new_rows, role):
-    """按 (agent, date, sid, 正文) 去重合并：新记录覆盖同键旧记录，旧库历史保留并补齐 msg_id。"""
-    merged = {}
-    for row in old_rows:
-        if isinstance(row, dict):
-            merged[_merge_key(row)] = row
-    for row in new_rows:
-        merged[_merge_key(row)] = row
-    result = []
-    for row in merged.values():
-        if not row.get('msg_id'):
-            row = dict(row)
-            row['msg_id'] = common.make_msg_id(
-                registry.norm_agent(row.get('agent')), role,
-                str(row.get('date') or ''), str(row.get('sid') or ''),
-                row.get('seq', 0), str(row.get('msg') or ''))
-        result.append(row)
+def _old_corpus(out, replies):
+    existing = {name: common.read_source_ledger(out.with_name(name), fail_fast=True)
+                for name in ('corpus_all.jsonl', 'user_messages.jsonl', 'ai_messages.jsonl')
+                if out.with_name(name).exists()}
+    corpus, users = existing.get('corpus_all.jsonl'), existing.get('user_messages.jsonl')
+    if corpus is not None and users is not None and corpus != users:
+        # 允许同一条记录有不同编号的重复副本，但两个文件必须包含相同的历史内容。
+        def content(rows):
+            return {json.dumps({k: v for k, v in row.items() if k != 'msg_id'}, sort_keys=True) for row in rows}
+        left, right = content(corpus), content(users)
+        if left != right:
+            raise ValueError(f'语料存在分歧：corpus_all.jsonl 独有 {len(left-right)} 条，'
+                             f'user_messages.jsonl 独有 {len(right-left)} 条，已停止覆盖。')
+        ids = {row.get('msg_id') for row in corpus}
+        corpus.extend(r for r in users if r.get('msg_id') not in ids)
+    if replies:
+        return existing.get('ai_messages.jsonl', [])
+    if corpus is not None or users is not None:
+        return corpus if corpus is not None else users
+    return common.read_source_ledger(out.with_name('corpus_dedup.jsonl'), fail_fast=True)
+
+
+def _timeline(row):
+    ts = row.get('ts')
+    if isinstance(ts, (float, int)):
+        ts = ts / 1000 if ts > 1e12 else ts
+    else:
+        try:
+            ts = datetime.datetime.fromisoformat(str(ts).replace('Z', '+00:00')).timestamp()
+        except (ValueError, OSError, OverflowError):
+            ts = 0
+    seq = str(row.get('seq'))
+    return row.get('date') or '', ts, int(seq) if seq.isdecimal() else 0
+
+
+def _merge_corpus(old_rows, new_rows, role, aliases=None):
+    """新记录更新项目、日期和顺序，原话沿用首次保存的编号。"""
+    aliases = {} if aliases is None else aliases
+    merged, owners, primary, fingerprints = {}, {}, {}, {}
+    for previous, rows in ((True, old_rows), (False, new_rows)):
+        sequence = Counter()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = _merge_key(row)
+            agent, date, session, _ = key
+            if role == 'user':
+                fp = common.message_fingerprint(row)
+                key = fingerprints.setdefault((agent, session, fp), key)
+            sid = row.get('sid') or ''
+            sequence[agent, sid] += 1
+            mid = row.get('msg_id') or common.make_msg_id(
+                agent, role, date, sid, row.get('seq', sequence[agent, sid]), row.get('msg') or '')
+            # 旧编号优先。新采集的临时编号不能占用另一条原话的历史别名。
+            if previous or mid not in aliases:
+                if owners.setdefault(mid, key) == key:
+                    primary.setdefault(key, mid)
+            merged[key] = row
+
+    for key, row in merged.items():
+        if key not in primary:
+            n = 0
+            while True:
+                n += 1
+                mid = common.make_msg_id(key[0], role, key[1], row.get('sid') or '', n, row['msg'])
+                if mid not in owners and mid not in aliases:
+                    primary[key] = mid
+                    owners[mid] = key
+                    break
+        row = merged[key] = dict(row, msg_id=primary[key])
+        if role == 'user':
+            row['msg_fp'] = common.message_fingerprint(row)
+        aliases.pop(primary[key], None)
+    for mid, key in owners.items():
+        if mid != primary[key]:
+            aliases[mid] = primary[key]
+    for mid in list(aliases):
+        aliases[mid] = common.resolve_msg_id(None, mid, aliases=aliases)
+    result = sorted(merged.values(), key=_timeline)
+    # 只补录部分会话时，新旧记录可能都从第 1 轮开始。按时间修正重号，不改变原话编号。
+    last = Counter()
+    for row in result:
+        session = registry.norm_agent(row.get('agent')), row.get('sid') or ''
+        if str(row.get('seq')).isdecimal():
+            row['seq'] = max(last[session] + 1, int(row['seq']))
+            last[session] = row['seq']
     return result
 
 
@@ -580,10 +650,18 @@ def ingest(out, home, ai_clean=None, argv=None):
     parser.add_argument('--merge', action='store_true',
                         help='与已有语料按 (agent, date, sid, 正文) 去重合并，保留本机已清缓存的历史记录')
     args = parser.parse_args(argv)
-    force, merge = args.force, args.merge
-    out = Path(out)
+    try:
+        with common.merge_lock(Path(out).parent):
+            return _ingest(Path(out), home, ai_clean, args.force, args.merge)
+    except (ValueError, OSError) as exc:
+        print(f'采集停止：{exc}')
+        return 2
+
+
+def _ingest(out, home, ai_clean, force, merge):
     side = 'ai' if ai_clean else 'user'
-    old_raw, bad = common.read_jsonl(out)
+    store = out.parent.parent
+    old_raw, bad = (_old_corpus(out, ai_clean), 0) if merge else common.read_jsonl(out)
     old_rows = [r for r in old_raw if isinstance(r, dict)]
     previous = Counter(registry.norm_agent(r.get('agent')) for r in old_rows)
     total = len(old_raw) + bad
@@ -626,7 +704,8 @@ def ingest(out, home, ai_clean=None, argv=None):
                 merge_hints[agent] = hint
             check['merge_hint'] = hint
             check['hint'] = hint
-        to_write = _merge_corpus(old_rows, candidates, 'assistant' if ai_clean else 'user')
+        aliases = common.load_msg_id_aliases(store, strict=True)
+        to_write = _merge_corpus(old_rows, candidates, 'assistant' if ai_clean else 'user', aliases)
         merged_counts = Counter(registry.norm_agent(r.get('agent')) for r in to_write)
         for agent, check in checks.items():
             check['merge_kept'] = merged_counts.get(agent, 0)
@@ -651,7 +730,13 @@ def ingest(out, home, ai_clean=None, argv=None):
         print('已停止覆盖，保留旧文件。确认接受本次结果后可用 --force。')
         return 2
     _privacy.ensure_layers_templates(out.parent, common.SKILL_DIR)
+    if merge and (aliases or common.msg_id_aliases_path(store).exists()):
+        # 先保存别名。如果写语料时中断，旧库仍可用原编号直接查询。
+        common.save_msg_id_aliases(store, aliases)
     common.atomic_write_jsonl(out, to_write)
+    if not ai_clean and out.name == 'corpus_all.jsonl':
+        # 老版去重脚本仍读 corpus_all，新版原话导出使用与助手记录对应的文件名。
+        common.atomic_write_jsonl(out.with_name('user_messages.jsonl'), to_write)
     if merge:
         print(f'已按 --merge 合并 {len(to_write)} 条（本次新提取 {len(candidates)} 条，保留旧库历史）。')
     return 0

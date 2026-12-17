@@ -154,10 +154,30 @@ def _objects(obj, loc, tool='', day='', kind=''):
             yield from _objects(child, path, kind=key)
 
 
+def verify_report_evidence(home, *, stats=None):
+    """逐条核验新报告的原话编号。没有索引的旧报告仍按原规则检查。"""
+    import _memory as memory
+    errors = []
+    try:
+        report = memory.load_report_evidence(home)
+        if report is None:
+            return []
+        for loc, mid, reason in memory.report_errors(home, report):
+            if reason:
+                errors.append(f'{loc} msg_id={mid}：{reason}。')
+            if stats is not None:
+                stats['checked'] += 1
+                stats['verified'] += int(not reason)
+    except (ValueError, OSError, RecursionError) as exc:
+        errors.append('无法核验报告证据：' + str(exc))
+    return errors
+
+
 def _files(data, products):
     profile = Path(data) / 'profile'
     paths = [p for root in (profile, Path(products)) for p in root.glob('*.md') if '历史' not in p.name]
-    paths.extend((profile / 'eyes_script.json', profile / 'insights.jsonl', Path(data) / 'promises.jsonl'))
+    paths.extend((profile / 'eyes_script.json', profile / 'insights.jsonl', Path(data) / 'promises.jsonl',
+                  Path(data) / 'report_evidence.json'))
     if not common.is_inside_skill_dir(os.getcwd()):
         paths.append(Path.cwd() / '.wordmirror/promises.jsonl')
     return sorted({p for p in paths if p.is_file()})
@@ -168,7 +188,11 @@ def check_quotes(data=DATA, products=PRODUCTS, out=None, stats=None, target_file
     stats = {} if stats is None else stats
     for key in ('checked', 'verified', 'truncated', 'unverifiable', 'source_missing', 'date_mismatch', 'agent_mismatch'):
         stats.setdefault(key, 0)
-    indexes = (_index(data, 'corpus_dedup.jsonl'), _index(data, 'ai_messages.jsonl'))
+    aliases = common.load_msg_id_aliases(Path(data).parent)
+    source = Path(data) / 'corpus_dedup.jsonl'
+    if not source.is_file():
+        source = common.corpus_path(data)
+    indexes = (_index(data, source.name), _index(data, 'ai_messages.jsonl'))
     files = _files(data, products) if target_files is None else list(map(Path, target_files))
     stats['files'] = len(files)
 
@@ -180,7 +204,11 @@ def check_quotes(data=DATA, products=PRODUCTS, out=None, stats=None, target_file
     def inspect(records):
         for loc, quote, date, agent, mid, ai in records:
             stats['checked'] += 1
-            result = _verify(indexes[bool(ai)], quote, date, agent, mid, 0 if strict_date else 1)
+            resolved = common.resolve_msg_id(None, mid, aliases=aliases) if isinstance(mid, str) else mid
+            if isinstance(mid, str) and len(indexes[bool(ai)][1].get(mid, ())) > 1:
+                result = 'msg_id_ambiguous'
+            else:
+                result = _verify(indexes[bool(ai)], quote, date, agent, resolved, 0 if strict_date else 1)
             if result == 'ok':
                 stats['verified'] += 1
                 stats['truncated'] += int(bool(ELLIPSIS.search(quote)))
@@ -197,6 +225,10 @@ def check_quotes(data=DATA, products=PRODUCTS, out=None, stats=None, target_file
     for path in files:
         if not path.is_file():
             fail('-', '', 'file_missing', '指定文件不存在')
+            continue
+        if path.name == 'report_evidence.json' and path.resolve() == (Path(data) / path.name).resolve():
+            for error in verify_report_evidence(Path(data).parent, stats=stats):
+                fail('$', '', 'report_evidence', error)
             continue
         try:
             with path.open(encoding='utf-8-sig') as stream:
