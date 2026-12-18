@@ -1,5 +1,6 @@
 const presets = [
   ['近 7 天', '7d'],
+  ['近 30 天', '30d'],
   ['本月', 'month'],
   ['近 90 天', '90d'],
   ['今年', 'year'],
@@ -8,10 +9,17 @@ const presets = [
 const objects = () => [...view.shipped_objects, ...view.unshipped_objects, ...view.overflow_objects];
 const plans = () => view.bets.filter((p) => p.status === 'active');
 const holds = () => view.freezes.filter((p) => p.status === 'paused');
+const activity = (o) => `推进 ${o.progress_count} 次 · 准备 ${o.prep_count} 次`;
+const countsFor = (o) => `做成 ${o.shipped_count} 件 · ${activity(o)}`;
+function drawNote() {
+  const strip = $('.noteStrip');
+  strip.hidden = !report;
+  strip.querySelector('span').textContent = plain(report?.note.title || '');
+}
 function work() {
+  drawNote();
   const { span, meta, headline } = view;
-  const label =
-    presets.find((p) => p[1] === view.range)?.[0] || (view.range === '30d' ? '近 30 天' : '这段时间');
+  const label = presets.find((p) => p[1] === view.range)?.[0] || '这段时间';
   const date = (s) => s.slice(5).replace('-', '.');
   $('#desk').classList.toggle('revealed', peeled);
   $('#desk').classList.remove('filmBack');
@@ -23,15 +31,18 @@ function work() {
     `<div id="ranges">${btn(`${esc(date(span.from))} — ${esc(date(span.to))} ▾`, 'range', '', '', 'aria-haspopup="dialog"')}</div><small>${label} · ${meta.message_count} 次对话</small>`;
   const list = objects();
   function piece(o) {
+    const recent = o.last_date.slice(0, 4) === span.to.slice(0, 4) ? date(o.last_date) : o.last_date;
+    const summary = /^(?:推进 \d+ 次，准备 \d+ 次。|.*(?:推进|准备) \d+ 次，最近在 \d\d-\d\d。)$/.test(o.summary) ? '' : o.summary;
     return btn(
-      `${art(o)}<b>${esc(o.title)}</b><small>${esc([date(o.date_label), o.sources[0]?.agent].filter(Boolean).join(' · '))}</small><span>${esc(o.summary)}</span>`,
+      `${art(o)}<b>${print(o.title)}</b><small>做成 ${o.shipped_count} 件 · 最近 ${print(recent)}</small><span class="tally">${activity(o)}</span>` +
+        (o.status === '已搁置' ? '<span>已搁置</span>' : '') + (summary ? `<span>${print(summary)}</span>` : ''),
       'piece',
       list.indexOf(o),
       'piece',
     );
   }
   function shelf(arr, done) {
-    return `<section class="shelf ${done ? '' : 'unfinished'}"><h2>${done ? '已完成' : '进行中'}（${done ? headline.shipped_count : headline.in_progress_count} 件）</h2><div class="objects" style="--n:${arr.length || 1}">${arr.map(piece).join('') || '<p class="muted">这一栏暂时没有记录。</p>'}</div></section>`;
+    return `<section class="shelf ${done ? '' : 'unfinished'}"><h2>${done ? '已完成' : '进行中'}（${done ? headline.shipped_count : headline.in_progress_count} 件）</h2><div class="objects" style="--n:${Math.min(arr.length || 1, 6)}">${arr.map(piece).join('') || '<p class="muted">这一栏暂时没有记录。</p>'}</div></section>`;
   }
   const ok = view.shipped_objects,
     no = view.unshipped_objects;
@@ -87,9 +98,14 @@ async function applyRange(next) {
 }
 function evidence(i) {
   const o = objects()[i];
+  const kinds = { done: '做成', progress: '推进', prep: '准备' };
+  const events = [...o.milestones].sort((a, b) => a.date.localeCompare(b.date)).map((m) => `<li><time>${print(m.date)}</time> · ${kinds[m.kind]}　${print(m.title)}</li>`);
   modal(
-    o.title,
-    `<div class="modalArt">${art(o)}</div><h2>${esc(o.summary)}</h2>${o.sources.map((r) => quote(r)).join('') || '<p>这件事还没有关联原话。</p>'}<div class="actions">${writable('移出结果', 'remove', i) + writable('修改总结', 'rewrite', i)}</div><div id="patch"></div>` +
+    plain(o.title),
+    `<div class="modalArt">${art(o)}</div><h2>${print(o.title)} · ${print(lineState(o))}</h2><p class="small">最近 ${print(o.last_date)} · ${countsFor(o)}</p>${lineTools(o, i)}` +
+      `<p>${print(o.summary)}</p>` +
+      (events.length ? `<h3>这段时间的进展</h3><ol class="results">${events.join('')}</ol>` : '') +
+      `${o.sources.map((r) => quote(r)).join('') || '<p>这件事还没有关联原话。</p>'}<div class="actions">${o.promise_only ? '' : writable('移出结果', 'remove', i) + writable('修改总结', 'rewrite', i)}</div><div id="patch"></div>` +
       offline,
   );
 }
@@ -98,16 +114,23 @@ function dayAfter(days) {
   d.setDate(d.getDate() + days);
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
 }
-const dueField = () =>
-  `<label for="due">复查日期</label><input type="date" id="due" min="${dayAfter(0)}" value="${dayAfter(7)}" required>`;
-function planForm(title = '', idea = null) {
+const dueField = (label = '复查日期') =>
+  `<label for="due">${label}</label><input type="date" id="due" min="${dayAfter(0)}" value="${dayAfter(7)}" required>`;
+function candidates(plan) {
+  const list = plan ? view.suggestions?.plan_candidates : view.suggestions?.hold_candidates;
+  if (!live || !list?.length) return `<p>${plan ? '暂无进行中的计划。' : '暂无暂缓事项。'}</p>`;
+  const labels = plan ? {promise: '还没办完的承诺', line: '还在推进'} : {promise: '已过期的承诺', line: '还没下文'};
+  return `<p class="muted">${plan ? '想先做哪一件？' : '哪些事可以晚点再看？'}确认后才会加入。</p>` + list.map((item, i) =>
+    `<article class="record candidate"><div><small>${labels[item.source]}</small><h3>${print(item.title)}</h3></div>${plan ? btn('一键转入计划', 'pickPlan', i) : btn('一键暂缓', 'pickHold', i)}</article>`).join('');
+}
+function planForm(title = '', idea = null, suggested = false) {
   const d = modal(
     idea ? '转入当前计划' : '新建计划',
     field('要做什么', 'task', title, 200) +
-      field('第一步', 'step', '', 200) +
+      (suggested ? '' : field('第一步', 'step', '', 200)) +
       field('怎样算完成？', 'proof', '', 200) +
       (idea ? '' : field('什么情况下停下来？', 'pause', '到期没有拿出成果就先停下复盘。', 200)) +
-      dueField() +
+      dueField('截止日期') +
       btn('确认加入当前计划', 'addPlan', '', 'primary'),
   );
   if (idea) {
@@ -117,10 +140,10 @@ function planForm(title = '', idea = null) {
 }
 async function addPlan() {
   const title = val('task'),
-    step = val('step'),
+    step = $('#step') ? val('step') : '',
     proof = val('proof'),
     due = val('due');
-  if (!title || !step || !proof || !due || !$('#due').reportValidity()) return;
+  if (!title || ($('#step') && !step) || !proof || !due || !$('#due').reportValidity()) return;
   const idea_id = topD().ideaId;
   if (idea_id)
     return correct(
@@ -144,10 +167,10 @@ function showPlans() {
       plans()
         .map(
           (p, i) =>
-            `<article class="record ${p.overdue ? 'late' : ''}"><h2>${esc(p.title)}</h2><p>下一步：${esc(p.first_ship || p.win_criteria)}</p><p>完成标准：${esc(p.win_criteria)}</p><p>暂停条件：${esc(p.stop_criteria)}</p><p>复查日期：${esc(p.deadline)} ${p.overdue ? '<strong>已到期，请确认结果</strong>' : ''}</p>${writable('记录结果', 'settle', i)}</article>`,
+            `<article class="record ${p.overdue ? 'late' : ''}"><h2>${esc(p.title)}</h2>${p.first_ship ? `<p>下一步：${esc(p.first_ship)}</p>` : ''}<p>完成标准：${esc(p.win_criteria)}</p><p>暂停条件：${esc(p.stop_criteria)}</p><p>复查日期：${esc(p.deadline)} ${p.overdue ? '<strong>已到期，请确认结果</strong>' : ''}</p>${writable('记录结果', 'settle', i)}</article>`,
         )
         .join('') +
-      (!plans().length ? '<p>暂无进行中的计划。</p>' : '') +
+      (!plans().length ? candidates(true) : '') +
       past
         .map(
           (p) =>
@@ -175,7 +198,7 @@ function showHolds() {
           (p, i) =>
             `<article class="record"><h2>${esc(p.title)}</h2><p>${esc(p.until)} 复查 · ${p.due ? '已到期' : '暂停中'}</p><div class="actions">${writable('恢复', 'recover', i) + writable('彻底放下', 'drop', i)}</div></article>`,
         )
-        .join('') || '<p>暂无暂缓事项。</p>'),
+        .join('') || candidates(false)),
     'drawer',
   );
 }
@@ -251,11 +274,24 @@ async function memory() {
     renderMemory();
   }
 }
+async function draftCard(i, button) {
+  const slot = button.parentElement;
+  const { public_draft } = await api('public/draft');
+  if (!slot.isConnected) return;
+  if (!public_draft) return workActions.scene(3);
+  editHere(button, slot, `<label for="publicText">只留下你愿意公开的话</label><textarea name="text" id="publicText" rows="6" maxlength="1000" required>${esc(public_draft)}</textarea>`,
+    ({ text }) => save(async () => {
+      await post('public/save', { text, confirmed: true });
+      if (!slot.isConnected) return;
+      await workActions.scene(3);
+      notify('已保存到公开名片。');
+    }), '确认保存到公开名片');
+}
 function renderMemory() {
   const pub = scene === 3,
     loading = pub && live && !memories.scenes.public;
   $('#memory').innerHTML =
-    `<div class="bar"><span class="small">换用新 AI 工具时，只带走勾选的习惯。</span><div class="actions">${btn('下载打码文本', 'md') + btn('复制所选内容', 'copy', '', 'primary')}</div></div>${tabs(scenes, scene, 'scene', '合作场景')}<div role="tabpanel" aria-labelledby="scene${scene}">${pub ? `<p class="lock suggest">${icon('M4 10H20V22H4ZM7 10V6A5 5 0 0 1 17 6V10M12 15V18')}<b>独立只读名片，绝不包含私人笔记、复盘信和未打码原话。</b></p>` : offline + writable('＋ 新增', 'addMemory')}${
+    `<div class="bar"><span class="small">换用新 AI 工具时，只带走勾选的习惯。</span><div class="actions">${btn('下载打码文本', 'md') + btn('复制所选内容', 'copy', '', 'primary')}</div></div>${tabs(scenes, scene, 'scene', '合作场景')}<div role="tabpanel" aria-labelledby="scene${scene}">${pub ? `<p class="lock suggest">${icon('M4 10H20V22H4ZM7 10V6A5 5 0 0 1 17 6V10M12 15V18')}<b>${live && !loading && !cards().length ? '草稿只用通用示例，不会读取私人笔记。' : '独立只读名片，绝不包含私人笔记、复盘信和未打码原话。'}</b></p>` : offline + writable('＋ 新增', 'addMemory')}${
       loading
         ? '<p class="muted">正在读取公开名片…</p>'
         : cards()
@@ -263,7 +299,7 @@ function renderMemory() {
               (m, i) =>
                 `<article class="memory"><label class="${m.dismissed ? 'crossed' : ''}"><input type="checkbox" data-check="${i}" ${m.enabled && !m.dismissed ? 'checked' : ''} ${pub || m.dismissed || !live ? 'disabled' : ''}>${esc(m.text)}</label>${pub ? '' : `<div class="bar">${m.sources?.refs?.length ? btn(`来自 ${m.sources.refs.length} 条原话`, 'refs', i, 'quiet') : ''}<div class="actions">${writable('修改', 'edit', i) + writable(m.dismissed ? '恢复' : '划掉', 'cut', i)}</div></div>`}</article>`,
             )
-            .join('') || '<p>还没有可用的记忆卡。</p>'
+            .join('') || (pub ? `<div class="publicDraft">${live ? btn('生成去隐私草稿', 'draftCard', '', 'primary') : '<p>还没有公开名片。</p>' + offline}</div>` : '<p>还没有可用的记忆卡。</p>')
     }</div>`;
   $$('[data-check]').forEach(
     (el) =>
@@ -342,6 +378,9 @@ const workActions = {
     if (summary) return correct({ action: 'edit_summary', item_id: objects()[i].id, summary });
   },
   plans: showPlans,
+  pickPlan: (i) => planForm(view.suggestions.plan_candidates[i].title, null, true),
+  pickHold: (i) => holdForm(view.suggestions.hold_candidates[i].title),
+  draftCard,
   new: () => planForm(),
   addPlan,
   settle,
@@ -498,7 +537,7 @@ function compare() {
       [...el.options].forEach((opt) => (opt.disabled = opt.value === els[1 - k].value));
       el.nextElementSibling.innerHTML =
         art(o) +
-        `<strong>${o.kind === 'shipped' ? '已完成' : '进行中'} · 准备 ${o.prep_count} 次 / 完成 ${o.shipped_count} 次</strong><p>${esc(o.summary)}</p><p>${esc(o.quote_note || '')}</p>`;
+        `<strong>${countsFor(o)}</strong><p>${print(o.summary)}</p><p>${print(o.quote_note)}</p>`;
     });
     $('#diff').textContent =
       pair[0].kind === pair[1].kind

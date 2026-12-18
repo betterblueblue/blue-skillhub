@@ -140,6 +140,14 @@ class QuotesTest(unittest.TestCase):
         v = check_quotes.check_quotes(self.data, self.products)
         self.assertEqual(len(v), 1)
 
+    def test_initialization_is_not_a_tool_but_ref_and_date_are_checked(self):
+        path = os.path.join(self.data, 'promises.jsonl')
+        row = dict(agent='initialization', date='2026-07-02', ref='我决定把整个项目彻底重做一遍', status='open')
+        write_jsonl(path, [row])
+        self.assertEqual(check_quotes.check_quotes(self.data, self.products), [])
+        write_jsonl(path, [dict(row, date='2026-07-05'), dict(row, ref='这是虚构的承诺原话')])
+        self.assertEqual(len(check_quotes.check_quotes(self.data, self.products)), 2)
+
     def test_plain_text_not_flagged(self):
         self._write_report('你最近在忙一个项目，决定把 "重做" 这件事提上日程。\n')
         self.assertEqual(check_quotes.check_quotes(self.data, self.products), [])

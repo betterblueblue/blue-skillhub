@@ -327,7 +327,7 @@ def test_desk_short_phrase_cleans_paths_code_greetings_and_matches_eight_icons(b
         'doc': _desk._icon('写博客文章简历', False),
         'audio': _desk._icon('英语口语录音听力', True),
         'headphone': _desk._icon('播客剪辑视频', False),
-        'blueprint': _desk._icon('架构设计规划方案', False),
+        _desk._DESIGN_ICON: _desk._icon('架构设计规划方案', False),
         'ticket': _desk._icon('习惯健康锻炼日程', False),
         'folder': _desk._icon('随便聊聊吧', False),
     }
@@ -353,6 +353,36 @@ def test_desk_short_phrase_cleans_paths_code_greetings_and_matches_eight_icons(b
         assert 'C:\\Users' not in item['full']
 
 
+def test_report_noise_and_encoded_projects(box):
+    import _desk
+    for word in ('image', 'img', 'sol', 'tmp', 'req', 'day2', 'r_request', 'xml', 'json', '可以', '先休息了', '谢谢', '提交吧'):
+        assert word not in _desk._short('打算研究一下怎么往下做', word)
+        assert word not in _desk._short(f'帮我重构{word}项目然后给我一个说明')
+    for fragment in ('测试账号', 'widget-test', 'sample_tmp', 'draft-demo', 'delegated task', 'sub-agent'):
+        assert _desk.bad_title(fragment)
+    assert not _desk._short('<agent_task>帮我重构搜索页面</agent_task>')
+    assert _desk._project_name('c-users-demo-desktop-清风书社') == '清风书社'
+    assert _desk._project_name('d-设计学习-排版练习-资料') == '设计学习-排版练习-资料'
+    noise = ['好了 做完了 E', '另一台机器也装好了', '先休息了', 'r_request>', '提交推送吧', '还有啊', '可以',
+             '我怎么研究一下？', '姓名 + 性别', 'C:\\temp\\重构代码', '<system>重构订单模块</system>']
+    write_jsonl(box.data / 'corpus_dedup.jsonl', [dict(msg_id=str(i), date='2025-01-01', agent='pi', proj='', msg=msg)
+                                               for i, msg in enumerate(noise)])
+    desk = _desk.build_desk_data(box.data.parent, 'all')
+    assert not any(desk[k] for k in ('prep_items', 'shipped_objects', 'unshipped_objects', 'overflow_total'))
+
+
+def test_old_terms_only_in_user_content_do_not_fail_self_check(box):
+    build_site(box)
+    dump(box.data / 'chronicle_state.json', {'excerpt': '年度之书'})
+    run_script('render', 'desk')
+    path = box.html / 'desk.html'
+    page = path.read_text(encoding='utf-8').replace('const DESK_DATA = {', 'const DESK_DATA = {"example":"承诺追踪器",')
+    write(path, page)
+    assert '✓ 旧命名残留' in run_script('self_check')
+    write(path, page + '\n<p>年度之书</p>')
+    assert '✗ 旧命名残留' in run_script('self_check', code=1)
+
+
 def test_desk_unique_prep_counts_include_hidden_fragments(box):
     import _desk
     d = dt.date.today().isoformat()
@@ -373,7 +403,7 @@ def test_desk_unique_titles_preserve_sources_and_count_actions(box):
     rows = [('a1b2c3d4', '今天模考考完了'), ('deab1234', '根据材料，模考成绩如何计算。A.成绩 B.分数'),
             ('e123abcd', '。这次考试成绩出来了'), ('ab012345', '我打算整理资料复习考试'),
             ('work/wordmirror', '尊敬的读者：我们已发布'), ('E--agent-wordmirror', '新版本已经发布了'),
-            ('work/blue-skillhub', '下列说法正确的是：已经上线。A.甲 B.乙'),
+            ('work/paper-kit', '下列说法正确的是：已经上线。A.甲 B.乙'),
             ('abc12345', '已经发布了样品'), ('def12345', '昨晚已经上线了')]
     write_jsonl(box.data / 'corpus_dedup.jsonl', [
         dict(msg_id=str(i), date=d, agent='codex', sid=str(i), proj=proj, msg=msg)
@@ -1054,6 +1084,7 @@ def test_server_full_routes_roundtrip_and_strict_self_check(box):
 # ===== 3. render.py 与 wm.py 接入 =====
 
 def test_render_desk_only_and_render_all(box):
+    import _desk
     build_site(box)
     out = run_script('render', 'desk')
     assert '生成 -> products/html/desk.html' in out
@@ -1072,7 +1103,7 @@ def test_render_desk_only_and_render_all(box):
     assert data['periods']['all']['meta']['message_count'] == 8
     assert data['headline']['total_actions'] == 7 and data['headline']['result_count'] == 2
     icons = {o['icon'] for o in data['shipped_objects'] + data['unshipped_objects'] + data['overflow_objects']}
-    assert icons and icons <= {'exam', 'code', 'doc', 'audio', 'headphone', 'blueprint', 'ticket', 'folder'}
+    assert icons and icons <= {'exam', 'code', 'doc', 'audio', 'headphone', _desk._DESIGN_ICON, 'ticket', 'folder'}
     # 原话里的尖括号由 JSON 注入层转义，不会变成可执行标签。
     assert '<img src=x onerror=window.__xss=1>' not in html
     assert '\\u003cimg src=x onerror=window.__xss=1' in html
@@ -1132,9 +1163,10 @@ def test_playwright_offline_desk_page(box):
         assert not page.locator('[data-act=new]').count()
         page.keyboard.press('Escape')
         page.keyboard.press('/')
-        page.fill('#query', '木盒')
-        expect(page.locator('#hits')).to_contain_text('木盒')
-        assert '月影假社' not in page.locator('#hits').inner_text()
+        expect(page.locator('dialog[open], [data-act=search]')).to_have_count(0)
+        expect(page.locator('header nav')).not_to_contain_text('搜原话')
+        assert page.evaluate("!('search_samples' in DESK_DATA)")
+        assert '月影假社' not in page.content()
         assert not errors and all(url.startswith(('file:', 'data:')) for url in requests)
         browser.close()
 
@@ -1193,9 +1225,9 @@ def test_playwright_live_server_workflow_persists(box):
         expect(page.locator('[data-act=holds] em')).to_have_text('0')
         assert read_jsonl(box.data / 'freeze_list.jsonl')[0]['status'] == 'woken'
         page.keyboard.press('/')
-        page.fill('#query', '木盒')
-        expect(page.locator('#hits mark').first).to_have_text('木盒')
-        assert '月影假社' not in page.locator('#hits').inner_text()
+        expect(page.locator('dialog[open], [data-act=search]')).to_have_count(0)
+        expect(page.get_by_role('navigation', name='更新')).to_contain_text('手动更新')
+        assert '月影假社' not in page.content()
         assert not errors and all(url.startswith((srv.origin, 'data:')) for url in requests)
         browser.close()
 

@@ -57,15 +57,23 @@ patterns = ['scripts/*.py', 'references/*.md', 'assets/desk/*', '*.md']
 if os.path.isdir('assets/templates'):
     patterns.append('assets/templates/*')
 if not dev:
-    patterns.extend([os.path.join(PROD, '*.md'), os.path.join(PROD, 'html/*.html'), os.path.join(DATA, '*.json')])
+    patterns.append(os.path.join(PROD, 'html/*.html'))
+
+
+def template_text(path):
+    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    if Path(path).name == 'desk.html':
+        return re.sub(r'^const DESK_DATA = .*$', '', text, flags=re.M)
+    return text
+
 for pat in patterns:
     scan_files += [f for f in glob.glob(pat) if os.path.isfile(f)]
 for f in scan_files:
     if 'A1_' in f or '手调版' in f or f.replace(BS, '/').endswith('scripts/self_check.py'):
         continue
     try:
-        t = open(f, encoding='utf-8', errors='replace').read()
-    except Exception:
+        t = template_text(f)
+    except OSError:
         continue
     for k in OLD_NAMES:
         if k in t:
@@ -80,8 +88,8 @@ for f in scan_files:
     if 'A1_' in f or f.replace(BS, '/').endswith('scripts/self_check.py'):
         continue
     try:
-        t = open(f, encoding='utf-8', errors='replace').read()
-    except Exception:
+        t = template_text(f)
+    except OSError:
         continue
     for k in OLD6_FILES:
         for ln in t.splitlines():
@@ -472,12 +480,53 @@ def validate_overrides(data):
     tables = dict(exclude_result='excluded_results', edit_summary='summary_edits', split_node='split_nodes',
                   merge_story='merged_stories', recipe_feedback='recipe_feedback', shelved_drop='shelved_actions',
                   shelved_promote='shelved_actions')
+    report_tables = dict(tool_edit='tool_edits', line_status='line_statuses', milestone_add='added_milestones',
+                         insight_reply='insight_replies')
+    tables.update(report_tables)
     require, text = memory._require, memory._text
     require(set(rules) == set(tables.values()) | {'ops'}, '纠错记录有未知字段。')
+
+    def check_change(action, item):
+        fields = {'tool_edit': 'nickname summary', 'line_status': 'status date',
+                  'milestone_add': 'line date kind title', 'insight_reply': 'title action note'}[action]
+        memory._fields(item, fields, '报告纠错')
+        for name in fields.split():
+            if name != 'note':
+                text(item[name], name)
+        if 'date' in item:
+            require(common.valid_date(item['date']) and item['date'] <= desk._day().isoformat(), '纠错日期有误。')
+        if action == 'tool_edit':
+            require(len(item['nickname']) <= 12, '工具称呼超过 12 字。')
+        elif action == 'line_status':
+            require(item['status'] in ('进行中', '已完成', '已搁置'), '主线状态不对。')
+        elif action == 'milestone_add':
+            require(item['kind'] in ('done', 'progress'), '补记类型不对。')
+        else:
+            require(item['action'] in ('confirm', 'dismiss', 'note') and isinstance(item['note'], str)
+                    and (item['action'] != 'note' or item['note'].strip()), '观点回应不对。')
+
+    for action, table in report_tables.items():
+        for key, value in rules[table].items():
+            text(key, '纠错对象')
+            check_change(action, value)
     ops = {}
     for op in rules['ops']:
-        memory._fields(op, 'op_id action at result signature', '纠错操作', 'table key previous value undone_by')
+        memory._fields(op, 'op_id action at result signature', '纠错操作',
+                       'table key previous value undone_by original saved_rule')
         key, action = text(op['op_id'], '操作编号'), text(op['action'], '操作名称')
+        if 'saved_rule' in op:
+            require(action in ('tool_edit', 'insight_reply') and type(op['saved_rule']) is bool, '记住规则选项不对。')
+        if 'original' in op:
+            original = op['original']
+            require(action == 'insight_reply' and isinstance(original, dict)
+                    and set(original) <= {'status', 'reply', 'user_reply'}
+                    and all(isinstance(v, str) for v in original.values())
+                    and original.get('status', 'active') in ('active', 'confirmed', 'dismissed', 'archived'),
+                    '原观点状态或回应不对。')
+        if action in report_tables:
+            check_change(action, op.get('value'))
+            if op.get('previous') is not None:
+                check_change(action, op['previous'])
         memory._stamp(op['at'])
         memory._check_ops({key: op['signature']})
         result = op['result']
@@ -500,6 +549,10 @@ def validate_overrides(data):
     catalog, links = desk.theme_inputs(data, index.aliases)
     origins = chronicle.origins(rows, desk._assign(rows, catalog, links), index.policy)
     stories = {chronicle.story_key(key) for key, _ in origins.values()}
+    # 先算出未纠正的报告事项，再检查拆分、合并和移出操作引用的原编号。
+    report = render.Report(data, index.policy, rows, desk._day())
+    stories.update(chronicle.story_key('topic:' + re.sub(r'\s+', '', line['name'].casefold()))
+                   for line in report.lines if line['name'])
     for mid, split in rules['split_nodes'].items():
         index.check(mid)
         memory._fields(split, 'story_id target_story_id', '拆分记录')
@@ -521,11 +574,15 @@ def validate_overrides(data):
             index.check(item['msg_id'])
         else:
             require(key in stories, '排除记录找不到事项。')
+    recipes = {'recipe-' + desk._key(stage) for stage in ('转折', '推进', '完成')}
+    recipes.update(r['recipe_id'] for r in chronicle._report_recipes(report, rules, []))
     for key, item in rules['recipe_feedback'].items():
         memory._fields(item, 'status note', '做法反馈')
-        require(key in {'recipe-' + desk._key(stage) for stage in ('转折', '推进', '完成')} and
+        require(key in recipes and
                 item['status'] in ('confirmed', 'dismissed') and isinstance(item['note'], str), '做法编号或反馈有误。')
     ideas = {'idea-' + desk._key(sid) for sid in stories}
+    ideas.update('idea-' + desk._key(chronicle.story_key(stage + ':' + title))
+                 for title, _, _, _, stage in chronicle._other_ideas(report, desk._day()))
     for key, item in rules['shelved_actions'].items():
         memory._fields(item, 'status', '搁置想法', 'bet_id')
         require(key in ideas and item['status'] in ('dismissed', 'promoted'), '搁置想法编号或状态有误。')

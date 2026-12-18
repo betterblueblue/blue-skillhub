@@ -130,7 +130,7 @@ def _objects(obj, loc, tool='', day='', kind=''):
     mid = (obj.get('msg_id') or '') if 'msg_id' in obj else None
     src = str(obj.get('src', ''))
     agent = norm_agent(obj.get('agent') or obj.get('a') or '')
-    if agent == 'cli' and 'ref' in obj:
+    if agent in ('cli', 'initialization') and 'ref' in obj:
         agent = ''
     if not agent and norm_agent(src) in known_agents():
         agent = norm_agent(src)
@@ -155,7 +155,7 @@ def _objects(obj, loc, tool='', day='', kind=''):
 
 
 def verify_report_evidence(home, *, stats=None):
-    """逐条核验新报告的原话编号。没有索引的旧报告仍按原规则检查。"""
+    """核对所有编号和里程碑的准确日期。旧版报告仍按原规则检查。"""
     import _memory as memory
     errors = []
     try:
@@ -166,8 +166,10 @@ def verify_report_evidence(home, *, stats=None):
             if reason:
                 errors.append(f'{loc} msg_id={mid}：{reason}。')
             if stats is not None:
-                stats['checked'] += 1
-                stats['verified'] += int(not reason)
+                stats['checked'] = stats.get('checked', 0) + 1
+                stats['verified'] = stats.get('verified', 0) + int(not reason)
+                if reason == '里程碑日期与原话日期不符':
+                    stats['date_mismatch'] = stats.get('date_mismatch', 0) + 1
     except (ValueError, OSError, RecursionError) as exc:
         errors.append('无法核验报告证据：' + str(exc))
     return errors

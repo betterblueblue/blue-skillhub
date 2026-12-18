@@ -17,9 +17,11 @@ let period = view.range === 'custom' ? view.span : { window: view.range };
 const offline = live ? '' : `<p class="suggest">${readonly}</p>`;
 const writable = (label, act, i = '', cls = 'link') => (live ? btn(label, act, i, cls) : '');
 const refField = Object.keys(runtime.fields || {}).find((key) => runtime.fields[key] === 'ref');
-const stamp = (time) =>
-  ($('#stamp').textContent =
-    (time ? `上次更新：${new Date(time).toLocaleDateString('zh-CN')} · ` : '') + '仅手动同步');
+let syncedAt;
+function stamp(time) {
+  syncedAt = time;
+  $('#stamp').textContent = (time ? `上次更新：${new Date(time).toLocaleDateString('zh-CN')} · ` : '') + '仅手动同步';
+}
 async function attempt(fn) {
   try {
     await fn();
@@ -39,6 +41,10 @@ function opIdentity(path, body) {
     body.source_story_id ??
     body.target_story_id ??
     body.target_op_id ??
+    body.target_id ??
+    body.tool ??
+    body.line ??
+    body.title ??
     body.recipe_id ??
     body.ref ??
     (refField ? body[refField] : '') ??
@@ -53,7 +59,7 @@ function opIdentity(path, body) {
 }
 async function api(path, params = {}, body, givenOpId = '') {
   if (!live) throw Error(readonly);
-  let init = {},
+  let init = path === 'public/draft' ? { headers: runtime.headers } : {},
     pendingKey = null;
   if (body) {
     const explicit = givenOpId || body.op_id || '';
@@ -99,8 +105,18 @@ async function save(fn) {
     writing = false;
   }
 }
-async function refresh() {
-  view = await api('desk', period);
+// 报告不随行动页日期切换；手动更新之后不接受更早发出的请求。
+let report = DESK_DATA.report?.has_report ? DESK_DATA.report : null,
+  reportVersion = 0;
+async function loadReport() {
+  const version = ++reportVersion;
+  const data = await api('report');
+  if (version !== reportVersion) return;
+  report = data.has_report ? data : null;
+}
+async function refresh(syncReport = false) {
+  const [next] = await Promise.all([api('desk', period), syncReport && loadReport()]);
+  view = next;
   reviewData = {};
   if (mirror) await openChapter(chapter);
   else work();
@@ -118,26 +134,113 @@ async function correct(fields, message = '已保存更正，下次更新时保�
     );
   });
 }
-function highlight(s, q) {
-  const i = q ? s.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  return i < 0
-    ? esc(s)
-    : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + q.length)) + '</mark>' + esc(s.slice(i + q.length));
+function reportEdit(kind, fields) {
+  return save(async () => {
+    const result = await post('report/' + kind, fields);
+    const undo = kind === 'undo' ? null : () => reportEdit('undo', { target_op_id: result.op_id });
+    closeAll();
+    stop();
+    try {
+      await refresh(true);
+    } catch {
+      notify((undo ? '已保存' : '已撤销') + '，请刷新页面查看。', undo);
+      return;
+    }
+    notify(undo ? '已保存 ·' : '已撤销。', undo);
+  });
 }
-function quote(row, q = '', label = '展开前后文') {
-  const s = row.msg || row.excerpt || row.full || row.quote || '',
-    pos = Math.max(0, s.toLowerCase().indexOf(q.toLowerCase()) - 28);
-  const short = (pos ? '…' : '') + s.slice(pos, pos + Math.max(86, q.length + 30)) + '…';
+// 表单就放在被改的文字旁，取消时把焦点还给原来的按钮。
+function editHere(button, slot, fields, submit, label = '保存') {
+  const previous = slot.querySelector('form');
+  if (previous) {
+    previous.reset();
+    if (previous.getAttribute('aria-label') === button.textContent) return;
+  }
+  const form = document.createElement('form');
+  form.className = 'amend';
+  form.method = 'post';
+  form.setAttribute('aria-label', button.textContent);
+  form.innerHTML = fields + `<div class="actions"><button type="submit" class="primary">${label}</button><button type="reset" class="quiet">取消</button></div><div role="alert"></div>`;
+  button.setAttribute('aria-expanded', 'true');
+  form.onreset = () => {
+    form.remove();
+    button.setAttribute('aria-expanded', 'false');
+    button.focus();
+  };
+  form.onkeydown = (e) => {
+    if (!e.isComposing && e.key === 'Escape') {
+      e.preventDefault();
+      form.reset();
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const error = form.querySelector('[role=alert]');
+    const data = new FormData(form);
+    for (const [name, value] of data) {
+      data.set(name, value.trim());
+      if (form.elements.namedItem(name).required && !value.trim()) {
+        error.textContent = '请填写内容。';
+        form.elements.namedItem(name).focus();
+        return;
+      }
+    }
+    error.textContent = '';
+    const send = form.querySelector('[type=submit]');
+    send.disabled = true;
+    try {
+      await submit(Object.fromEntries(data));
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      send.disabled = false;
+    }
+  };
+  slot.append(form);
+  form.elements[0].focus();
+}
+function lineState({status}) {
+  if (status === '已经收线') return '已完成';
+  if (status === '没了下文' || status.includes('准备')) return '已搁置';
+  return status === '还在走' ? '进行中' : status;
+}
+function lineTools(item, i = '') {
+  if (!live || item.promise_only) return '';
+  // 只有已有主线能直接改状态，其他事项补记成果后才会成为主线。
+  const known = item.source === 'report' || view.report?.lines.some((line) => line.title === item.title);
+  return `<div class="lineTools"><div class="actions">${known ? btn('改状态', 'lineStatus', i, 'pencil') : ''}${btn('补记一条结果', 'addResult', i, 'pencil')}</div></div>`;
+}
+function amendLine(i, button) {
+  const item = mirror ? story() : objects()[i];
+  const slot = button.closest('.lineTools');
+  const add = button.dataset.act === 'addResult';
+  if (add) {
+    const today = dayAfter(0);
+    const when = !mirror && view.span.to < today ? view.span.to : today;
+    editHere(button, slot, field('你做成了什么？', 'resultTitle', '', 200) +
+      `<label for="resultDay">完成日期</label><input id="resultDay" name="date" type="date" max="${today}" value="${esc(when)}" required>`,
+      ({resultTitle, date}) => reportEdit('line', {line: item.title, title: resultTitle, kind: 'done', date}));
+  } else {
+    const states = ['进行中', '已完成', '已搁置'];
+    const current = lineState(item);
+    editHere(button, slot, `<label for="lineState">主线状态</label><select name="status" id="lineState">${states.map((s) =>
+      `<option ${s === current ? 'selected' : ''}>${s}</option>`).join('')}</select>`,
+      ({status}) => reportEdit('line', {title: item.title, status}));
+  }
+}
+function quote(row) {
+  const s = plain(row.msg || row.excerpt || row.full || row.quote || '');
+  const short = s.slice(0, 86) + '…';
   const text =
-    s.length > 100 ? `<details><summary>展开完整原话</summary><p>${highlight(s, q)}</p></details>` : '';
-  return `<article class="source"><b>${esc([row.tool || row.agent, row.date].filter(Boolean).join(' · '))}</b><p class="excerpt">${highlight(text ? short : s, q)}</p>${text}${live && row.ref ? btn(label, 'context', esc(row.ref)) : ''}<div></div></article>`;
+    s.length > 100 ? `<details><summary>展开完整原话</summary><p>${esc(s)}</p></details>` : '';
+  return `<article class="source"><b>${esc([row.tool || row.agent, row.date].filter(Boolean).join(' · '))}</b><p class="excerpt">${esc(text ? short : s)}</p>${text}${live && row.ref ? btn('展开前后文', 'context', esc(row.ref)) : ''}<div></div></article>`;
 }
 async function context(ref, target) {
   target.innerHTML = '<p>正在查找当时的记录…</p>';
   try {
     const { messages, note } = await api('context', { [refField]: ref, around: 4 });
     target.innerHTML = messages.length
-      ? `<div class="context">${note ? `<small>${esc(note)}</small>` : ''}${messages.map((m) => `<p class="${m.highlight ? 'target' : ''}">${esc(m.role === 'user' ? '我' : m.agent || 'AI')}：${m.highlight ? `<mark>${esc(m.msg)}</mark>` : esc(m.msg)}</p>`).join('')}</div>`
+      ? `<div class="context">${note ? `<small>${esc(note)}</small>` : ''}${messages.map((m) => `<p class="${m.highlight ? 'target' : ''}">${esc(m.role === 'user' ? '我' : m.agent || 'AI')}：${m.highlight ? `<mark>${print(m.msg)}</mark>` : print(m.msg)}</p>`).join('')}</div>`
       : '<p>未找到这条原话，可能已被排除。</p>';
   } catch (e) {
     target.replaceChildren();
@@ -148,43 +251,69 @@ function showQuote(row) {
   const d = modal('当时的原话', quote(row) + offline);
   if (live && row.ref) d.querySelector('[data-act=context]').click();
 }
-function search() {
-  const d = modal(
-    '搜原话',
-    `<search><div class="row"><div><label for="query">关键词</label><input autofocus type="search" id="query"></div><div><label for="filter">AI 工具</label><select id="filter"><option value="">全部工具</option>${DESK_DATA.agents.map((a) => `<option>${esc(a)}</option>`).join('')}</select></div></div></search><p class="muted">${live ? '搜索全部可见原话。' : '这里只能搜索离线摘句，执行 wm.py open 可搜索全部原话。'}</p><div id="matches" role="status"></div><div id="hits"></div>`,
-  );
-  let seq = 0,
-    timer;
-  function schedule() {
-    const n = ++seq;
-    clearTimeout(timer);
-    timer = setTimeout(
-      () =>
-        attempt(async () => {
-          if (!d.open) return;
-          const q = $('#query').value.trim(),
-            agent = $('#filter').value;
-          const rows = live
-            ? (await api('search', { q, agent })).results
-            : view.search_samples.filter(
-                (m) => (!agent || agent === m.agent) && m.msg.toLowerCase().includes(q.toLowerCase()),
-              );
-          if (n !== seq || !d.open) return;
-          $('#matches').textContent = rows.length
-            ? `找到 ${rows.length} 句${live && rows.length === 40 ? '（仅显示最近 40 句）' : ''}`
-            : '没有找到相关记录，请更换关键词。';
-          $('#hits').innerHTML = rows.map((r) => quote(r, q, '展开当时前后文')).join('');
-        }),
-      160,
-    );
+// 报告正文只按文字排版，不执行其中的链接或标记。
+const plain = (text) => String(text ?? '')
+  .replace(/https?:\/\/[^\s「」。，；）)]+/gi, '〔链接已隐藏〕')
+  .replace(/\b(?:[ua]_[\w-]+|[cm]-\d+|C[01]\d)\b/g, '').trim();
+const print = (text) => esc(plain(text));
+function citation({ text, date, tool }) {
+  if (!text) return '';
+  const caption = [date, tool].filter(Boolean).map(print).join(' · ');
+  return `<figure class="citation"><blockquote>“${print(text)}”</blockquote>${caption ? `<figcaption>${caption}</figcaption>` : ''}</figure>`;
+}
+// 画像、时间轴和工具对照里的原话仍在段落中，按原顺序分开排。
+const dated = /「([^」\n]+)」[（(]\s*(\d{4}-\d\d-\d\d)(?:\s*[，,]\s*([^）)]+))?\s*[）)]|(\d{4}-\d\d-\d\d)\s*(?:你说|[（(]([^）)]+)[）)])?\s*「([^」\n]+)」(?:\s*[（(]\s*(?:\d{4}-\d\d-\d\d\s*[，,]\s*)?([^）)]+)\s*[）)])?/g;
+function prose(text) {
+  return plain(text).split('\n').map((line) => {
+    line = line.replace(/^[-+>•]\s+|\*\*/g, '').trim();
+    const paragraph = (s) => s && !/^[：:，。；—\s]+$/.test(s) ? `<p>${esc(s)}</p>` : '';
+    let html = '', at = 0;
+    for (const m of line.matchAll(dated)) {
+      html += paragraph(line.slice(at, m.index)) + citation({text: m[1] || m[6], date: m[2] || m[4], tool: m[3] || m[5] || m[7]});
+      at = m.index + m[0].length;
+    }
+    return html + paragraph(line.slice(at));
+  }).join('');
+}
+function readingSection(title, lines) {
+  const body = lines.map(prose).join('');
+  return body ? `<section class="readingSection"><h2>${title}</h2>${body}</section>` : '';
+}
+const question = (text) => text ? `<p class="question">${print(text)}</p>` : '';
+function readNote() {
+  const d = modal('画像与短笺', tabs(['给现在的你', '你是谁', '说话算数'], 0, 'leaf', '画像与短笺') +
+    '<article role="tabpanel" tabindex="0"></article>', 'notebook');
+  d.report = report;
+  leaf(0, d.querySelector('[role=tab]'));
+}
+function leaf(i, button) {
+  const d = button.closest('dialog'), panel = d.querySelector('[role=tabpanel]');
+  d.querySelectorAll('[role=tab]').forEach((b) => {
+    b.setAttribute('aria-selected', String(b === button));
+    b.tabIndex = b === button ? 0 : -1;
+  });
+  panel.setAttribute('aria-labelledby', button.id);
+  const { note, portrait, promises } = d.report;
+  if (i === 0) {
+    panel.innerHTML = (note.title ? `<h2>${print(note.title)}</h2>` : '') + note.quotes.map(citation).join('') +
+      prose(note.body) + question(note.question) || empty('这次没有留下短笺。');
+  } else if (i === 1) {
+    panel.innerHTML = (portrait.one_liner ? `<h2>${print(portrait.one_liner)}</h2>` : '') +
+      readingSection('基本情况', portrait.basics) + readingSection('你的脾气与红线', portrait.rules) +
+      readingSection('跟你合作最顺的方式', portrait.best_way) + readingSection('这版改了上一版什么', portrait.revisions) ||
+      empty('还没有整理出你的画像。');
+  } else {
+    panel.innerHTML = promises.length ? '<h2>还没办完的承诺</h2>' + promises.map((p) =>
+      `<section class="record"><h3>${print(p.text)}</h3><small>${print([p.proj, p.date, `已过 ${p.days_open} 天`].filter(Boolean).join(' · '))}</small>${citation({text: p.ref, date: p.date})}</section>`).join('') : empty('没有尚未办完的承诺。');
   }
-  $('#query').oninput = $('#filter').onchange = schedule;
-  schedule();
+  d.scrollTop = 0;
+  button.focus();
 }
 function sync() {
+  const lastUpdate = syncedAt ? `<p>上次同步：${esc(new Date(syncedAt).toLocaleString('zh-CN'))}</p>` : '';
   modal(
     '手动更新',
-    offline +
+    offline + lastUpdate +
       `<p>只重新计算上次同步后有变化的事项。已保存的更正不会丢失。</p><p>仅手动同步，不在后台运行。</p>${writable('立即同步变动', 'update', '', 'primary')}<p role="status" id="feedback"></p>`,
   );
 }
@@ -196,7 +325,7 @@ async function update(i, b) {
     try {
       const r = await post('sync', {});
       stamp(r.synced_at);
-      await refresh();
+      await refresh(true);
       f.textContent = `重算 ${r.recomputed_stories.length} 件，未变动 ${r.unchanged_stories.length} 件。`;
       b.textContent = '更新完成';
     } catch (e) {
@@ -289,10 +418,13 @@ function val(id) {
 const actions = {
   ...workActions,
   ...reviewActions,
+  lineStatus: amendLine,
+  addResult: amendLine,
   close: (i, b) => b.closest('dialog').close(),
   work: () => change(false),
   mirror: () => change(true),
-  search,
+  readNote,
+  leaf,
   sync,
   update,
   context: (i, b) => {
@@ -327,13 +459,12 @@ if (!live) {
 }
 stamp(view.synced_at);
 work();
+const reportReady = live && attempt(async () => {
+  await loadReport();
+  drawNote();
+});
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key === '/' && !topD()) {
-    e.preventDefault();
-    search();
-    return;
-  }
   let parent = e.target.closest('[role=tablist]');
   if (!parent) return;
   const buttons = [...parent.querySelectorAll('[role=tab]')],

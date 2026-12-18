@@ -9,6 +9,7 @@ function stop() {
 }
 let reviewData = {},
   storyId,
+  months = false,
   turn = 0,
   letterId,
   playing,
@@ -38,8 +39,11 @@ async function openChapter(i, focus = false) {
   const key = i < 4 ? 'chronicle' : i === 4 ? 'perspectives' : 'letters';
   const n = ++request;
   document.title = chapters[i] + ' · 言镜';
-  $('#mirror').innerHTML =
-    tabs(chapters, chapter, 'chapter', '复盘') + `<div role="tabpanel" aria-labelledby="chapter${i}"></div>`;
+  if (live) await reportReady;
+  if (n !== request || !mirror) return;
+  const leaves = tabs(chapters, chapter, 'chapter', '复盘');
+  const heading = report ? `<div class="reviewHead">${leaves}${btn('画像与短笺', 'readNote', '', 'link', 'aria-haspopup="dialog"')}</div>` : leaves;
+  $('#mirror').innerHTML = heading + `<div role="tabpanel" aria-labelledby="chapter${i}"></div>`;
   if (focus) $('#chapter' + i).focus();
   const panel = $('#mirror [role=tabpanel]');
   try {
@@ -60,28 +64,109 @@ function paintReview() {
   if (!panel || !mirror) return;
   panel.innerHTML = [timeline, contrast, recipe, graveyard, chat, mail][chapter]();
 }
+function stages({ reconcile, stages, before_after, linked }) {
+  const pairs = [...before_after, ...linked].map((item) => {
+    const text = item.paragraphs.map((line) => `<p>${print(line)}</p>`).join('');
+    return `<section class="readingSection"><h2>${print(item.title)}</h2>${text}</section>`;
+  });
+  return `<div class="months">${readingSection('本期对账', reconcile)}<ol class="events">${stages.map((s) =>
+    `<li class="event"><div><time>${print(s.span)}</time><h2>${print(s.name)}</h2></div><div>${prose(s.text)}</div></li>`).join('')}</ol>${pairs.join('')}</div>`;
+}
+function milestone(r, j, main) {
+  const when = main ? r.date : date(r.date);
+  const stamp = r.tool ? `<br><span class="stamp">${print(r.tool)}</span>` : '';
+  const body = main && r.excerpt ? citation({ text: r.excerpt }) : print(r.summary);
+  const controls = r.excerpt ? btn('看原话', 'node', j) + (r.ref ? writable('移出此事', 'split', j, 'quiet') : '') : '';
+  return `<li class="event ${r.stage === '转折' ? 'turning' : ''}">
+    <div><time datetime="${esc(r.date)}">${print(when)}</time>${stamp}</div>
+    <div><h2><span class="step">${print(r.stage)}</span>${main && r.excerpt ? '' : body}</h2>
+    ${main && r.excerpt ? body : ''}${controls ? `<div class="actions">${controls}</div>` : ''}</div></li>`;
+}
 function timeline() {
-  const s = story();
+  const s = story(), track = report?.timeline;
+  const toggle = track?.stages.length && s ? `<div class="tracks">${choices(['核心主线', '这几个月时间轴'], Number(months), 'track')}</div>` : '';
+  if (track?.stages.length && (months || !s)) return toggle + stages(track);
   if (!s) return empty('还没有可串起来的经历。导入对话后，手动更新一次。');
   const shown = stories().length,
     total = Number(reviewData.chronicle.total_stories) || 0;
   const more =
     total > shown ? `<p class="small storyNote">已按持续脉络显示前 ${shown} 件，共 ${total} 件</p>` : '';
-  return `<div class="strip">${choices(
-    stories().map((s) => s.title),
-    stories().indexOf(s),
-    'story',
-  )}${stories().length > 1 ? writable('+ 合并另一件事', 'join') : ''}${more}</div><div class="chron"><aside>${illustration(s.title)}<h1 class="hero">${esc(s.title)}</h1><p class="pen">${esc(s.summary)}</p><p class="small">${esc(s.status)} · ${s.message_count} 条记录</p>${s.nodes.length < s.message_count ? '<p class="small">离线版仅展示起点和近期记录。</p>' : ''}</aside><ol class="events">${s.nodes.map((r, j) => `<li class="event ${r.stage === '转折' ? 'turning' : ''}"><div><time datetime="${esc(r.date)}">${esc(date(r.date))}</time><br><span class="stamp">${esc(r.tool || '未标注')}</span></div><div><h2><span class="step">${esc(r.stage)}</span>${esc(r.summary)}</h2><div class="actions">${btn('看原话', 'node', j) + writable('移出此事', 'split', j, 'quiet')}</div></div></li>`).join('')}</ol></div>`;
+  const main = s.source === 'report';
+  const buttons = (items) => `<div class="actions">${items.map((item) =>
+    btn(print(item.title), 'story', stories().indexOf(item), item === s ? 'chosen' : 'quiet', `aria-pressed="${item === s}"`)).join('')}</div>`;
+  const core = stories().filter((item) => item.source === 'report');
+  const extra = stories().filter((item) => item.source !== 'report');
+  const menu = core.length && extra.length
+    ? buttons(core) + `<details ${main ? '' : 'open'}><summary>其他事项（${extra.length}）</summary>${buttons(extra)}</details>`
+    : buttons(stories());
+  const tools = writable('修改总结', 'editStory') + writable('移出结果', 'removeStory', '', 'quiet');
+  return `${toggle}<div class="strip">${menu}${stories().length > 1 ? writable('+ 合并另一件事', 'join') : ''}${more}</div>
+    <div class="chron ${main ? 'mainStory' : ''}"><aside>${illustration(plain(s.title))}
+      ${main ? '<p><b class="underline">主线</b></p>' : ''}<h1 class="hero">${print(s.title)}</h1>
+      <p class="pen">${print(s.summary)}</p><p class="small">${print(s.status)} · ${s.message_count} 条记录</p>
+      ${s.nodes.length < s.message_count ? '<p class="small">这里只展示起点和近期记录。</p>' : ''}
+      ${main ? lineTools(s) : ''}${tools ? `<div class="actions">${tools}</div>` : ''}</aside>
+      <div><ol class="events">${s.nodes.map((r, j) => milestone(r, j, main)).join('')}</ol>${question(s.question)}</div>
+    </div>`;
 }
 function join() {
   modal(
     '把哪件事合到这页？',
     stories()
-      .map((s, i) => (s === story() ? '' : `<p>${btn(esc(s.title), 'mergeStory', i)}</p>`))
+      .map((s, i) => (s === story() ? '' : `<p>${btn(print(s.title), 'mergeStory', i)}</p>`))
       .join(''),
   );
 }
+const remember = (id, text) => `<label class="remember" for="${id}"><input type="checkbox" id="${id}" name="remember">${text}</label>`;
+let opinions = [];
+function responseBar(item, title) {
+  const note = item.action === 'confirm' ? '你觉得说得对。' : item.reply ? '你的补充：' + item.reply : '';
+  const saved = note ? `<p class="marginNote">${print(note)}</p>` : '';
+  if (!live || !item.target_id) return saved;
+  const i = opinions.push({ target_id: item.target_id, title }) - 1;
+  return `${saved}<div class="responses"><div class="actions">${btn('说得对', 'agree', i, 'pencil') +
+    btn('不准，划掉', 'disagree', i, 'pencil') + btn('补一句', 'annotate', i, 'pencil')}</div></div>`;
+}
+function replyHere(i, button) {
+  const dismiss = button.dataset.act === 'disagree';
+  const input = dismiss ? remember('dismiss' + i, '记住别再这样写') : field('补上当时的情况', 'note' + i, '', 400);
+  editHere(button, button.closest('.responses'), input, (data) => reportEdit('noticed', {
+    ...opinions[i], action: dismiss ? 'dismiss' : 'note', note: data['note' + i] || '', save_rule: !!data.remember,
+  }), dismiss ? '确认划掉' : '保存');
+}
+function discoveries() {
+  const { noticed, insights, timeline } = report;
+  const findings = [...noticed, ...insights.filter((s) => s.status === 'active' || s.action), ...timeline.before_after, ...timeline.linked];
+  const items = [], seen = new Set();
+  for (const f of [...findings, ...shifts()]) {
+    const quotes = f.quotes ? [...f.quotes] : [f.before, f.after].map((q) => ({ ...q, text: q.excerpt }));
+    if (quotes.length < 2) continue;
+    quotes.sort((a, b) => a.date.localeCompare(b.date));
+    const title = f.title || f.fact || f.topic || f.commentary || '你前后说过的两句话';
+    const key = JSON.stringify([title, quotes[0].text, quotes.at(-1).text]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const shift = shifts().find((s) => s.before.date === quotes[0].date && s.after.date === quotes.at(-1).date &&
+      s.before.excerpt === quotes[0].text && s.after.excerpt === quotes.at(-1).text);
+    const excerpts = quotes.map((q) => {
+      const source = shift && [shift.before, shift.after].find((s) => s.date === q.date && s.excerpt === q.text);
+      return citation({ ...q, tool: q.tool || source?.tool });
+    }).join('');
+    const text = f.commentary || f.summary;
+    const commentary = text?.includes('「') ? `<p>${print(text)}</p>` : prose(text);
+    const context = live && shift ? `<div class="actions">${btn('看前后文', 'compareQuotes', shifts().indexOf(shift))}</div>` : '';
+    items.push(`<article class="finding"><h2>${print(title)}</h2><div class="pair">${excerpts}</div>
+      ${text && text !== title ? commentary : ''}${question(f.question || shift?.question)}${context}
+      ${responseBar(f, title)}</article>`);
+  }
+  return items.length ? `<div class="findings">${items.join('')}</div>` : '';
+}
 function contrast() {
+  opinions = [];
+  if (report) {
+    const cards = discoveries();
+    if (cards) return cards;
+  }
   const all = shifts();
   if (!all.length) return empty('暂时没有找到同一件事上前后不同的说法。');
   if (!all[turn]) turn = 0;
@@ -93,24 +178,47 @@ function contrast() {
     all.map((t) => t.topic),
     turn,
     'turn',
-  )}</div><h1 class="hero">${esc(t.topic)}</h1><div class="duet">${side(t.before, days >= 165 && days <= 198 ? '半年前' : '当初', 0)}<div class="turnpoint">转折点 · <b>${esc(date(t.turn_date))}</b>${arrow}<p>${esc(t.turn_reason)}</p></div>${side(t.after, '现在', 1)}</div>`;
+  )}</div><h1 class="hero">${esc(t.topic)}</h1><div class="duet">${side(t.before, days >= 165 && days <= 198 ? '半年前' : '当初', 0)}<div class="turnpoint">转折点 · <b>${esc(date(t.turn_date))}</b>${arrow}<p>${esc(t.turn_reason)}</p></div>${side(t.after, '现在', 1)}</div>${responseBar(t, t.topic)}`;
+}
+function phraseTable(phrases) {
+  if (!phrases.length) return '';
+  return `<table class="phrases"><caption>你常说的词</caption><thead><tr>
+    <th scope="col">常说词</th><th scope="col">次数与跨天数</th><th scope="col">出现时的信号</th></tr></thead>
+    <tbody>${phrases.map((p) => `<tr><th scope="row">${print(p.word)}</th><td>${print(p.freq)}</td><td>${print(p.signal)}</td></tr>`).join('')}</tbody></table>`;
 }
 function recipe() {
   const list = reviewData.chronicle.recipes;
   const link = (id) => {
     const i = stories().findIndex((s) => s.story_id === id);
-    return i < 0 ? '' : btn(esc(stories()[i].title) + ' ↗', 'jump', i);
+    return i < 0 ? '' : btn(print(stories()[i].title) + ' ↗', 'jump', i);
   };
-  return (
-    intro('做成的事，<strong>有什么共同点</strong>', '每一条都来自做成的经历和走过的弯路。') +
-    (list
+  const habits = report?.habits;
+  // 来龙去脉已把规矩与合作节奏整理成可确认的做法，每条只排一次。
+  const covered = (line, rule) => line.replace(dated, '').trim().replace(/[ ：:—。-]+$/, '') === rule.summary;
+  const rhythm = habits?.rhythm || [];
+  const extra = habits?.rules.filter((line) => !list.some((r) => covered(line, r))) || [];
+  let pace = '';
+  const rules = list
       .map((r, i) => {
         const good = r.feedback_status === 'confirmed',
           bad = r.feedback_status === 'dismissed';
-        return `<article class="rule">${illustration(r.title)}<div><h2 class="${bad ? 'crossed' : ''}">${esc(r.title)}</h2><p>${esc(r.detail)}</p><p>对应经历：${r.supporting_story_ids.map(link).filter(Boolean).join('　') || '请在本机查看'}</p><p class="small">反例：${link(r.counterexample) || '请在本机查看'}</p></div><div class="actions">${live ? btn(good ? '✓ 确认有效' : '确认有效', 'good', i, 'state', `aria-pressed="${good}"`) + btn(bad ? '已划掉' : '这条不准', 'bad', i, 'quiet', bad ? 'disabled' : '') : good ? '已确认' : ''}</div></article>`;
-      })
-      .join('') || empty('还没有足够的经历可供比较。'))
-  );
+        const links = r.supporting_story_ids.map(link).filter(Boolean).join('　');
+        const example = link(r.counterexample);
+        const detail = r.source === 'report' ? r.summary.slice(r.title.length).replace(/^[—：。]+/, '') : r.detail;
+        const card = `<article class="rule">${illustration(plain(r.title))}<div><h2 class="${bad ? 'crossed' : ''}">${print(r.title)}</h2>
+          ${prose(detail)}${citation({ text: r.quote, date: r.date })}
+          ${links ? `<p>对应经历：${links}</p>` : ''}${example ? `<p class="small">反例：${example}</p>` : ''}</div>
+          <div class="actions">${live ? btn(good ? '✓ 确认有效' : '确认有效', 'good', i, 'state', `aria-pressed="${good}"`) + btn(bad ? '已划掉' : '这条不准', 'bad', i, 'quiet', bad ? 'disabled' : '') : good ? '已确认' : ''}</div></article>`;
+        if (!rhythm.some((line) => covered(line, r))) return card;
+        pace += card;
+        return '';
+      }).join('');
+  if (!habits) return intro('做成的事，<strong>有什么共同点</strong>', '每一条都来自做成的经历和走过的弯路。') +
+    (rules || empty('还没有足够的经历可供比较。'));
+  pace += rhythm.filter((line) => !list.some((r) => covered(line, r))).map(prose).join('');
+  return intro('跟你合作，<strong>怎么做更顺</strong>', '从你说过的话里，看看哪些做法值得留下。') +
+    (rules + extra.map(prose).join('') + phraseTable(habits.phrases) +
+      (pace ? `<section class="readingSection"><h2>跟你搭伙的节奏</h2>${pace}</section>` : '') || empty('还没有整理出合作习惯。'));
 }
 function feedback(i, status) {
   return correct({ action: 'recipe_feedback', recipe_id: reviewData.chronicle.recipes[i].recipe_id, status });
@@ -118,14 +226,17 @@ function feedback(i, status) {
 function graveyard() {
   return (
     intro(
-      '搁置超过两个月的<strong>想法</strong>',
-      '反复聊过几次，但一直没有推进。挑一个重新开始，或者干脆放下。',
+      '那些暂时搁置的<strong>想法</strong>',
+      '这几件事，后来怎么样了？你可以接着做，也可以放下。',
       moon,
     ) +
     (ideas()
       .map(
         (o, i) =>
-          `<article class="grave"><div class="days">${o.idle_days}<small>天未推进</small></div><div><h2>${esc(o.title)}　<span class="small">聊过 ${o.chat_count} 次 · ${esc(o.last_stage)}</span></h2><p class="pen">“${esc(o.last_excerpt)}”</p></div><div class="actions">${o.status === 'active' ? writable('转入当前计划', 'revive', i) + writable('彻底放下', 'bury', i, 'quiet') : `<span class="seal ${o.status === 'promoted' ? 'live' : ''}">${o.status === 'promoted' ? '已重拾' : '已放下'}</span>`}</div></article>`,
+          `<article class="grave"><div class="days">${o.chat_count ? `${o.idle_days}<small>天前</small>` : ''}</div>
+            <div><h2>${print(o.title)}</h2><p class="small">${print(o.last_stage)}${o.chat_count ? ` · ${o.chat_count} 条线索` : ''}</p>
+            ${o.summary && o.summary !== o.title ? `<p class="pen">${print(o.summary)}</p>` : ''}</div>
+            <div class="actions">${o.status === 'active' ? writable('转入当前计划', 'revive', i) + writable('彻底放下', 'bury', i, 'quiet') : `<span class="seal ${o.status === 'promoted' ? 'live' : ''}">${o.status === 'promoted' ? '已重拾' : '已放下'}</span>`}</div></article>`,
       )
       .join('') || empty('暂时没有搁置的想法。'))
   );
@@ -136,24 +247,75 @@ function speeches() {
     ? p.dialogues
     : p.tool_profiles.map((t) => ({ speaker: t.tool, text: t.style, safe_share_text: t.style }));
 }
+let visibleTools = [];
+function renameTool(i, button) {
+  stop();
+  const tool = visibleTools[i], card = tool.card;
+  const nickname = plain(card?.nickname || tool.nickname);
+  const summary = plain(card?.brief || tool.summary || card?.doing || card?.style || tool.style);
+  const name = 'nickname' + i, bio = 'bio' + i;
+  editHere(button, button.closest('.toolHead'), field('称呼（最多 12 字）', name, nickname, 12) +
+    `<label for="${bio}">一句话简介</label><textarea name="${bio}" id="${bio}" rows="3" maxlength="300" required>${esc(summary)}</textarea>` +
+    remember('rule' + i, '记为规矩，以后别再写反'),
+    (data) => reportEdit('tool', { tool: card?.tool || tool.tool, nickname: data[name], summary: data[bio], save_rule: !!data.remember }));
+}
+function profiles(stats) {
+  const cards = report?.ai_eyes.cards || [];
+  const toolKey = (tool) => {
+    const key = tool.toLowerCase().replace(/[\s_-]/g, '');
+    return ({claude: 'claudecode', googleantigravity: 'antigravity', deepseekharness: 'dsh'})[key] || key;
+  };
+  const counts = new Map(stats.map((t) => [toolKey(t.tool), t]));
+  const tools = cards.map((card) => {
+    const key = toolKey(card.tool), t = counts.get(key);
+    counts.delete(key);
+    return { ...t, card };
+  });
+  tools.push(...counts.values());
+  visibleTools = tools;
+  if (!tools.length) return '';
+  const faces = tools.map((t, i) => {
+    const card = t.card;
+    const name = plain(card?.tool || t.tool);
+    const title = `<div class="toolHead"><div class="who">${avatar(i)}<span>${esc(name)}${t.message_count ? `<small>${t.message_count} 次</small>` : ''}</span>${writable('改称呼', 'renameTool', i, 'pencil')}</div></div>`;
+    const nickname = Array.from(plain(card?.nickname || t.nickname)).slice(0, 12).join('');
+    const quotes = card?.quotes.length ? card.quotes.map(citation).join('') : (t.quote ? `<div class="small">“${print(t.quote)}”</div>` : '');
+    return `<article>${title}${nickname ? `<h2>${esc(nickname)}</h2>` : ''}${card ? prose(card.doing) + prose(card.style) : ''}${prose(card?.brief || t.summary)}
+      ${t.style ? `<p class="small">${print(t.style)}</p>` : ''}${quotes}</article>`;
+  });
+  if (!cards.length) return `<div class="faces">${faces.join('')}</div>`;
+  const rest = faces.slice(4);
+  return `<div class="faces reportFaces">${faces.slice(0, 4).join('')}</div>` + (rest.length ?
+    `<details class="otherTools"><summary>再看 ${rest.length} 个工具</summary><div class="faces reportFaces">${rest.join('')}</div></details>` : '');
+}
+function observations(eyes) {
+  if (!eyes) return '';
+  const pairs = eyes.corrections.map((c) => `<article class="correction"><div class="pair">
+    <div><b>AI 当时说</b>${citation({text: c.ai_quote, date: c.ai_date, tool: c.ai_tool})}</div>
+    <div><b>你当场纠正</b>${citation({text: c.user_quote, date: c.user_date, tool: c.user_tool})}</div>
+    </div>${prose(c.text)}</article>`).join('');
+  return readingSection('换了 AI，你也换了一种说法', eyes.contrasts) +
+    readingSection('不同 AI 都看见了这一点', eyes.shared_obs) +
+    readingSection('AI 这样看你（观察不是定论）', eyes.ai_views) +
+    (pairs ? `<section class="readingSection"><h2>AI 也看错过你</h2>${pairs}</section>` : '') +
+    readingSection('现在，AI 应该这样认识你', [eyes.closing]);
+}
 function chat() {
   const p = reviewData.perspectives,
     lines = speeches();
   return (
-    intro('在不同 AI 里，<strong>我的沟通习惯</strong>', '对照不同工具里的提问方式。') +
-    (p.tool_profiles.length
-      ? `<div class="faces">${p.tool_profiles.map((t, i) => `<article><div class="who">${avatar(i)}${esc(t.tool)} · ${t.message_count} 次</div><p><b>${esc(t.style)}</b></p>${t.quote ? `<div class="small">“${esc(t.quote)}”</div>` : ''}</article>`).join('')}</div>`
-      : '') +
+    intro('在不同 AI 里，<strong>你的沟通习惯</strong>', '对照不同工具里的提问方式。') +
+    profiles(p.tool_profiles) +
     (lines.length
       ? `<div class="bar"><h2>${p.dialogues.length ? 'AI 的对比观察' : '提问统计'}</h2><div class="actions">${btn(playing ? '暂停' : '逐条播放', 'play') + btn('展开全部', 'all')}</div></div><div class="chat" aria-live="polite">${lines
           .slice(0, shown)
           .map(
             (s, i) =>
-              `<div class="speech"><div class="who">${avatar(i)}${esc(s.speaker)}</div>${btn(esc(s.text), 'share', i, 'say') + btn('生成分享图', 'share', i)}</div>`,
+              `<div class="speech"><div class="who">${avatar(i)}${print(s.speaker)}</div>${btn(print(s.text), 'share', i, 'say') + btn('生成分享图', 'share', i)}</div>`,
           )
           .join('')}</div>`
       : '') +
-    (!p.dialogues.length ? empty(p.note || '暂无可展示的 AI 对谈。') : '')
+    (!p.dialogues.length ? empty(p.note || '暂无可展示的 AI 对谈。') : '') + observations(report?.ai_eyes)
   );
 }
 function playChat() {
@@ -172,12 +334,14 @@ function playChat() {
 }
 function mail() {
   const l = mailItem();
-  const header = `<div class="strip"><b class="blue">只保留你主动收藏的阶段复盘信 · 绝不写入公开名片</b>${choices(
+  const header = `<div class="strip"><b class="blue">只在你点名写阶段来信、读完点头收藏后才收进这里 · 绝不写入公开名片</b>${choices(
     reviewData.letters.map((o) => o.title),
     reviewData.letters.indexOf(l),
     'letter',
   )}</div>`;
-  if (!l) return header + empty('还没有收藏的阶段复盘信。');
+  if (!l) return header + empty(report
+    ? '还没有收藏的阶段来信。平时不会自动生成——想看时，在对话里直接说「给我写封阶段来信」，读完觉得值得留再让它收进这里；眼下想先看看最近的自己，可以先翻翻上面的「画像与短笺」。'
+    : '还没有收藏的阶段来信。平时不会自动生成——想看时，在对话里直接说「给我写封阶段来信」，读完觉得值得留再让它收进这里。');
   // 在原文上定位，再分别转义各段；不对生成的标签做二次替换。
   let body = '',
     rest = l.body,
@@ -220,6 +384,25 @@ function letterAction(action, id, fields = {}) {
 }
 const reviewActions = {
   chapter: (i) => openChapter(i, true),
+  renameTool,
+  agree: (i) => reportEdit('noticed', { ...opinions[i], action: 'confirm' }),
+  disagree: replyHere,
+  annotate: replyHere,
+  track: (i) => {
+    months = Boolean(i);
+    paintReview();
+    $('.tracks [aria-pressed=true]').focus();
+  },
+  editStory: () => modal('修改总结', field('一句话说清这件事', 'summary', story().summary, 300) + btn('记住更正', 'saveStory', '', 'primary')),
+  saveStory: () => {
+    const summary = val('summary');
+    if (summary) return correct({ action: 'edit_summary', story_id: story().story_id, summary });
+  },
+  removeStory: () => correct({ action: 'exclude_result', item_id: story().story_id }, '这件事已移出结果。'),
+  compareQuotes: (i) => {
+    const s = shifts()[i];
+    modal('前后的原话', quote(s.before) + quote(s.after));
+  },
   story: (i) => {
     storyId = stories()[i].story_id;
     paintReview();
@@ -240,6 +423,7 @@ const reviewActions = {
   },
   side: (i) => showQuote(shifts()[turn][i ? 'after' : 'before']),
   jump: (i) => {
+    months = false;
     storyId = stories()[i].story_id;
     return openChapter(0, true);
   },

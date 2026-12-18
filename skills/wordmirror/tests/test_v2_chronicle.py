@@ -64,6 +64,85 @@ def test_phrases_and_noise(box):
     assert all(c._stage(text) not in ('完成', '推进') for text in noise)
 
 
+def test_report_first_and_ledger_actions(box):
+    import _chronicle as c
+    import _desk
+    import render
+    from .test_v5_desk import desk_constants
+    home = records(box, series('orbit'), series('tree', ['打算做一套树木图册']))
+    one, two = '2025-01-01', '2025-01-03'
+    quotes = f'- {one} 你说「{STEPS[0]}」\n- {two} 「{STEPS[2]}」'
+    sections = dict(lines=f'## 星环图册 · 还在走\n{quotes}\n现在的问题是：何时再版？\n'
+                          f'## 识别树木 · 没了下文\n- {one} 「打算做一套树木图册」',
+                    noticed='**从手册到单页**\n' + quotes + '\n换了形式。还要印吗？',
+                    habits='## 怎么跟你说话\n1. **先画草图再写代码**——「' + STEPS[0] + '」（' + one + '）\n'
+                           '## 你常说的词\n|你常说|次数|出现时的信号|\n|---|---|---|\n|草图|3次|要看轮廓|',
+                    portrait='## 一句话\n你先看图。\n## 跟你合作最顺的方式\n- 先看局部再画全图',
+                    note='# 你想印几本？\n' + quotes + '\n虚构港 c-001 u_private\n要印吗？',
+                    ai_eyes=f'## 在这里，你是什么样\n### Codex：画图搭档\n主要在干：画图\n怎么说话：简短\n'
+                            f'代表原话：「{STEPS[0]}」（{one}）\n## AI 也看错过你\n「你画书」（{one}，Codex）\n「不是书」（{one}）',
+                    timeline='## 本期对账\n只画了一页\n### 星图（2025-01 ~ 2025-02）\n画图\n## 以前的你，后来的你\n' + quotes)
+    report = dict(version=2, updated_at=DAY, sections=sections,
+                  claims=[dict(claim_id='c-001', section='lines', text='星环图册', tool='Codex', date=one,
+                               msg_ids=['orbit-1', 'orbit-3'])], ai_perspectives=dict(tool_profiles=[], dialogues=[]))
+    dump(box.data / 'report_evidence.json', report)
+    write(box.data / 'privacy/redact.txt', '虚构港')
+    jsonl(box.data / 'promises.jsonl', [dict(status='open', date=one, text='寄出样书', proj='星港'),
+                                         dict(status='closed', date=one, text='已结的事')])
+    jsonl(box.profile / 'insights.jsonl', [dict(status='active', fact='检查样稿'), dict(status='dismissed', fact='过期事实')])
+    c.sync_chronicle(home, as_of=DAY)
+    view = c.get_chronicle_view(home, as_of=DAY)
+    first, second = view['stories'][:2]
+    assert first['source'] == 'report' and first['title'] == '星环图册' and first['status'] == '进行中'
+    assert first['question'] == '现在的问题是：何时再版？' and first['msg_ids'] == ['orbit-1', 'orbit-3']
+    assert second['status'] == '已搁置' and second['title'] == '识别树木'
+    assert [i['title'] for i in view['shelved_ideas']] == ['识别树木', '寄出样书', '检查样稿']
+    shift, = view['viewpoint_shifts']
+    assert shift['topic'] == '从手册到单页' and shift['question'] == '还要印吗？' and shift['after']['msg_id'] == 'orbit-3'
+    assert [r['title'] for r in view['recipes']] == ['先画草图再写代码', '先看局部再画全图']
+    assert _desk.build_desk_data(home, 'all')['shipped_objects'][0]['title'] == '星环图册'
+    data, runtime = desk_constants(render.build_desk_page(box.data)[1])
+    payload = data['report']
+    assert runtime == {'mode': 'static'} and payload['has_report'] and payload['updated_at'] == DAY
+    assert not any(s in str(payload) for s in ('过期事实', '已结的事', '虚构港', 'u_private', 'c-001', 'orbit-1'))
+    assert payload['note']['quotes'][0]['tool'] == 'ChatGPT' and payload['note']['question'] == '要印吗？'
+    assert payload['portrait']['one_liner'] == '你先看图。' and payload['habits']['phrases'][0]['freq'] == '3次'
+    assert payload['lines'][0]['nodes'][0]['text'] == STEPS[0] and payload['noticed'][0]['commentary'] == '换了形式。'
+    assert payload['ai_eyes']['cards'][0]['doing'] == '画图' and payload['ai_eyes']['corrections'][0]['user_quote'] == '不是书'
+    assert payload['timeline']['stages'][0]['name'] == '星图' and payload['timeline']['before_after'][0]['quotes']
+    assert payload['promises'][0]['proj'] == '星港' and payload['insights'][0]['fact'] == '检查样稿'
+    with running_server(box) as srv:
+        for endpoint in ('desk', 'chronicle'):
+            assert json_body(http_request(srv.port, 'GET', '/api/' + endpoint))['report'] == payload
+        sections['lines'] = sections['lines'].replace('还在走', '已经收线')
+        dump(box.data / 'report_evidence.json', report)
+        assert json_body(http_request(srv.port, 'GET', '/api/chronicle'))['stories'][0]['status'] == '已完成'
+    assert c.sync_chronicle(home, as_of=DAY)['recomputed_stories'] == [first['story_id']]
+    c.apply_correction(home, dict(action='split_node', op_id='split', story_id=first['story_id'], msg_id='orbit-3'))
+    assert 'orbit-3' not in c.get_chronicle_view(home)['stories'][0]['msg_ids']
+    c.undo_correction(home, 'split')
+    c.apply_correction(home, dict(action='edit_summary', op_id='edit', story_id=first['story_id'], summary='已印刷'))
+    assert c.get_chronicle_view(home)['stories'][0]['summary'] == '已印刷'
+    c.apply_correction(home, dict(action='exclude_result', op_id='hide', item_id=first['story_id']))
+    assert '星环图册' not in by_title(c.get_chronicle_view(home))
+    c.undo_correction(home, 'hide')
+    assert '星环图册' in by_title(c.get_chronicle_view(home))
+    c.apply_correction(home, dict(action='recipe_feedback', op_id='like', recipe_id=view['recipes'][0]['recipe_id'],
+                                  status='confirmed'))
+    c.apply_correction(home, dict(action='shelved_drop', op_id='drop', idea_id=view['shelved_ideas'][1]['idea_id']))
+    assert '✓ desk_overrides.json' in run('self_check')
+
+
+def test_later_progress_and_noise_do_not_close_exam(box):
+    import _chronicle as c
+    home = records(box, series('建筑制图备考', ['模拟考试考完了', '正在复习错题', '十二月还要参加考试']),
+                   series('demo-proxy', ['谢谢', '提交推送吧', '可以']), series('day8', ['你好', '哈咯', '你安排吧']))
+    view = c.get_chronicle_view(home, as_of='2025-01-04')
+    story, = view['stories']
+    assert story['status'] == '进行中' and story['title'] == '建筑制图备考'
+    assert not view['shelved_ideas']
+
+
 def test_incremental_only_changed_story_is_built(box, monkeypatch):
     import _chronicle as c
     projects = ['moon', 'pine', 'cloud', 'brook', 'wind']
@@ -205,18 +284,18 @@ def test_privacy_changes_after_sync(box):
     import _chronicle as c
     import _common
     home = records(box, series('orbit'), series('moon', STEPS[:3]), series('hidden', ['不能展示的原话']),
-                   [dict(series('ban')[0], agent='T3 Code', msg='屏蔽来源的文字')])
+                   [dict(series('ban')[0], agent='Demo Client', msg='屏蔽来源的文字')])
     c.sync_chronicle(home, as_of=DAY)
     before = (box.data / c.STATE).read_bytes()
     write(box.data / 'privacy/redact.txt', '星环\nobj-\n完成\n2025\n')
     dump(box.data / 'layers/redact_list.json', {'words': ['手册', 'fp_', 'node-', '转折']})
-    dump(box.data / 'privacy/exclude.json', {'dirs': ['hidden'], 'agents': ['T3 Code']})
+    dump(box.data / 'privacy/exclude.json', {'dirs': ['hidden'], 'agents': ['Demo Client']})
     with running_server(box) as srv:
         api = json_body(http_request(srv.port, 'GET', '/api/chronicle'))
     assert before == (box.data / c.STATE).read_bytes()
     for view in (api, c.get_chronicle_view(home)):
         text = json.dumps(view, ensure_ascii=False)
-        for word in ('不能展示', '屏蔽来源', 'T3 Code', 'hidden', '星环', '手册'):
+        for word in ('不能展示', '屏蔽来源', 'Demo Client', 'hidden', '星环', '手册'):
             assert word not in text
         story = by_title(view)['orbit']
         assert story['story_id'].startswith('obj-') and story['status'] == '已完成'

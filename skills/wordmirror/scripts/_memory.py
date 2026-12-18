@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import stat
+import unicodedata
 import uuid
 from collections import defaultdict
 from pathlib import Path
@@ -55,7 +56,7 @@ def read_public_text(home):
     path = Path(home) / 'data/layers/public.md'
     # 链接可能把公开文件指向私人账本。只接收独立的普通文件。
     try:
-        for part in (path.parent.parent, path.parent, path):
+        for part in (Path(home), path.parent.parent, path.parent, path):
             info = part.lstat()
             if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError('公开名片不能使用文件或目录链接。')
@@ -68,6 +69,39 @@ def read_public_text(home):
 
 def public_leaks(text):
     return scan_privacy(text) + _EXTRA.findall(text)
+
+
+# 公开页不去私人记录里猜偏好。只给通用写法供本人挑选，确认前不保存。
+_PUBLIC_DEFAULTS = ('先说结论，再给出依据。', '用日常用语，遇到术语请举例。', '信息不够时先问清楚，不要猜。')
+_PUBLIC_PRIVATE = re.compile(
+    r'[@/\\<>「」“”]|\[已脱敏\]|(?:^|\W)[ua]_[\w-]+|(?:msg_id|insights|promises|letters_inbox|memory_cards|corpus_)'
+    r'|原话|反差账|私人|私密|阶段来信|账本|手机号|身份证|邮箱|公司|集团|薪资|工资|年薪|月薪|家庭住址|病历|账号|\d{7}'
+    r'|[{}]|(?:用户|你)说[：:]|(?:承诺|来信|纠错|发现)[：:]|(?:user_writebacks|report_evidence|corrections|\.jsonl)', re.I)
+
+
+def public_draft(home):
+    return '' if any(_entries(read_public_text(home))) else '\n'.join('- ' + line for line in _PUBLIC_DEFAULTS)
+
+
+def save_public_draft(home, text, *, confirmed, op_id):
+    _require(confirmed is True, '请先确认这些文字都可以公开。')
+    op_id = _text(op_id, '操作编号')
+    text = _text(text, '公开名片').replace('\r\n', '\n')
+    check = unicodedata.normalize('NFKC', text)
+    compact = re.sub(r'[\s.()\-]', '', check)
+    _require(len(text) <= 1000 and any(_entries(text)) and not any(
+        unicodedata.category(c).startswith('C') for c in text if c != '\n'), '请用简短的普通文字填写公开偏好。')
+    _require(not public_leaks(check) and not _PUBLIC_PRIVATE.search(compact) and _clean(text) == text,
+             '名片里有隐私、引文或路径，请删去后再保存。')
+    path = Path(home) / 'data/layers/public.md'
+    read_public_text(home)  # 创建锁文件前也要排除目录链接。
+    with common.file_lock(path):
+        old = read_public_text(home)
+        if old.strip() != text:
+            _require(not any(_entries(old)), '已有公开名片，请刷新页面，不要用草稿覆盖。')
+            with common._atomic_file(path) as stream:
+                stream.write(text + '\n')
+    return dict(op_id=op_id, saved=True)
 
 
 def load_public_card_isolated(home):
@@ -181,23 +215,89 @@ class Sources:
         _require(not reason, f'msg_id={mid}：{reason}。')
 
 
+_CODING = re.compile(r'代码|开发|架构|编程|仓库|提交|调度|模型|测试|调试|接口|隐私|进库|分支|脚本|程序|改文件|动手改|直接改|分工|git|codex|claude', re.I)
+_WRITING = re.compile(r'写作|写稿|文风|文案|说人话|黑话|白话|表达|套路|大纲|真题|文档|措辞|添油加醋|啰嗦|语气|术语|套话|翻译腔|口语|修辞|润色|文章')
+_BIO = re.compile(r'毕业|就读|任职|履历|工作经历|家庭情况|父母|出生|学历|薪资|改错要认|姓名|性别')
+
+
+def _scene(text):
+    if _WRITING.search(text):
+        return 'writing'
+    return 'coding' if _CODING.search(text) else 'general'
+
+
 def _suggestions(home, policy):
+    import render
+    import _desk as desk
     data = Path(home) / 'data'
     cards = {}
 
     def suggest(scene, text, sources):
-        text = _clean(text, policy.words)
+        text = _clean(render._without_ids(text), policy.words).strip()
+        if re.fullmatch(r'[（(][^（）()]*?(?:详细版在|见\s*《|详见)[^（）()]*[）)]。?', text):
+            return
+        if not text or _BIO.search(text) or sum(c['scene'] == scene for c in cards.values()) >= 8:
+            return
         key = 'suggest-' + _signature([scene, text])[:20]
         cards.setdefault(key, dict(card_id=key, scene=scene, text=text, enabled=False, dismissed=False,
                                    sources=sources, updated_at=_now()))
 
-    # 无来源的旧画像无法逐条核对排除规则。
+    report = render.Report(data, policy, desk._corpus(data, policy), desk._day())
+
+    def rule(section, line, ids=None, *, general=True):
+        if not line:
+            return
+        if ids is None:
+            ids = report.sources(section, line)
+        if policy.restricted and not ids:
+            return
+        tools = list(dict.fromkeys(report.by_id[mid]['agent'] for mid in ids if report.by_id[mid]['agent']))
+        _, text = render._extract_quotes(line)
+        text = text.lstrip(' —-:：')
+        # 引文后的句号留在正文，去掉原本连接正文和引文的破折号。
+        end = '。' if text.endswith('。') else ''
+        text = text.rstrip('。—-:：，,、 ') + end
+        if not 3 <= len(text) <= 160 or desk._SYSTEM.search(text) or _BIO.search(line):
+            return
+        scene = _scene(text)
+        if scene == 'general' and not general:
+            return
+        if section == 'portrait' and line == portrait.get('one_liner') and not re.search('先|别|不要|喜欢|习惯|希望|偏好', text):
+            return
+        suggest(scene, text, dict(tools=tools, msg_ids=ids))
+
+    portrait, habits = report.view['portrait'], report.view['habits']
     if not policy.restricted:
-        for name in ('layers/private.md', 'portrait.md', 'profile/portrait.md'):
-            path = data / name
-            if path.is_file():
-                for scene, text in _entries(path.read_text(encoding='utf-8-sig')):
-                    suggest(scene, text, dict(tools=[], msg_ids=[]))
+        path = data / 'layers/private.md'
+        if path.is_file():
+            for scene, text in _entries(path.read_text(encoding='utf-8-sig')):
+                suggest(scene, text, dict(tools=[], msg_ids=[]))
+        # 旧档案只取明确的合作段落，兼容早期没有小节标题的短清单。
+        for key, parse in [('portrait', render._portrait), ('habits', render._habits)]:
+            if report.view[key]['raw'] or (data / REPORT).exists():
+                continue
+            for folder in (data / 'profile', data):
+                path = folder / (key + '.md')
+                if not path.is_file():
+                    continue
+                raw = path.read_text(encoding='utf-8-sig')
+                if key == 'portrait':
+                    portrait = parse(raw)
+                    if not render._parts(raw):
+                        for scene, text in _entries(raw):
+                            if len(text) <= 60 and re.search('先|别|不要|少用|说|只用|写|避免', text):
+                                rule(key, text)
+                else:
+                    habits = parse(raw)
+                break
+    for text, _, _, ids in report.corrections:
+        rule('corrections', text, ids)
+    for text in habits['rules'] + habits['tool_roles']:
+        rule('habits', text, general=False)
+    for text in portrait['best_way'] + portrait['rules'] + [portrait['one_liner']]:
+        rule('portrait', text)
+    for text in habits['rhythm']:
+        rule('habits', text)
     index = None
     for name in ('insights.jsonl', 'profile/insights.jsonl'):
         for row in common.read_ledger(data / name, strict=False):
@@ -219,8 +319,8 @@ def _suggestions(home, policy):
                     continue
             tools = [r.get('agent') or r.get('tool') for r in refs]
             tools = [t for t in tools if isinstance(t, str) and t.strip()]
-            if not any(norm_agent(t) in policy.agents for t in tools):
-                suggest(row.get('scene', 'general'), text, dict(tools=tools, msg_ids=ids))
+            if row.get('scene') in PRIVATE and not any(norm_agent(t) in policy.agents for t in tools):
+                suggest(row['scene'], text, dict(tools=tools, msg_ids=ids))
     return list(cards.values())
 
 
@@ -280,7 +380,16 @@ def _visible_cards(home, cards, policy):
 
 
 def _private_view(home, policy, scene):
-    cards = _read_memory(home, policy)['cards']
+    ledger = _read_memory(home, policy)
+    cards = ledger['cards']
+    data = Path(home) / 'data'
+    if (data / MEMORY).is_file() and ((data / REPORT).is_file() or (data / 'profile/corrections.jsonl').is_file()):
+        # 旧版本保存过整批建议。用户动过的卡片原样保留，没动过的只在预览时换成新建议。
+        touched = {entry['card_id'] for entry in ledger['ops'].values()}
+        cards = [c for c in cards if (not c['card_id'].startswith('suggest-') or c['card_id'] in touched
+                                     or c['enabled'] or c['dismissed'])]
+        kept = {c['card_id'] for c in cards}
+        cards.extend(c for c in _suggestions(home, policy) if c['card_id'] not in kept)
     selected = (c for c in cards if scene is None or c['scene'] == scene)
     return _visible_cards(home, selected, policy)
 
@@ -350,6 +459,10 @@ def apply_memory_action(home, fields):
                               text=_text(fields.get('text'), '卡片内容'), updated_at=_now(),
                               sources=_sources(fields.get('sources', dict(tools=[], msg_ids=[])))))
         card = next((c for c in cards if c['card_id'] == key), None)
+        if not card and isinstance(key, str) and key.startswith('suggest-'):
+            card = next((c for c in _suggestions(home, policy) if c['card_id'] == key), None)
+            if card:
+                cards.append(card)
         _require(card and (scene is None or card['scene'] == scene), '没有找到这张 AI 记忆卡。')
         if op not in ops:
             if action == 'edit':
@@ -509,7 +622,22 @@ def iter_references(obj, loc='$'):
 
 
 def validate_report_evidence(report):
-    _fields(report, 'version updated_at sections claims ai_perspectives', REPORT)
+    _fields(report, 'version updated_at sections claims ai_perspectives', REPORT, 'milestones')
+    milestones = report.get('milestones', [])
+    _require(isinstance(milestones, list), 'milestones 必须是列表。')
+    ids = set()
+    for n, row in enumerate(milestones):
+        name = f'milestones[{n}]'
+        _fields(row, 'id date line kind title msg_ids', name, 'tool')
+        for field in ('id', 'line', 'title', 'tool'):
+            if field in row:
+                _text(row[field], name + '.' + field)
+        key = row['id'].strip()
+        _require(key not in ids, name + ' 里程碑编号重复。')
+        ids.add(key)
+        _require(common.valid_date(row['date']), name + ' 日期有误。')
+        _require(row['kind'] in ('done', 'progress', 'prep'), name + ' 只能填 done、progress 或 prep。')
+        _require(_strings(row['msg_ids'], name + '.msg_ids'), name + ' 缺少原话编号。')
     _require(type(report['version']) is int and report['version'] == 2 and isinstance(report['claims'], list),
              '报告版本应为 2，判断应为列表。')
     _stamp(report['updated_at'])
@@ -549,7 +677,14 @@ def load_report_evidence(home):
 def report_errors(home, report, index=None):
     index = index or Sources(home)
     replies = None
-    for loc, mid in iter_references(report):
+    # 里程碑逐条核对同日的用户原话，不走对谈允许 AI 回复的分支。
+    for n, event in enumerate(report.get('milestones', [])):
+        for j, mid in enumerate(event['msg_ids']):
+            reason = index.error(mid)
+            if not reason and index.by_id[index.resolve(mid)].get('date') != event['date']:
+                reason = '里程碑日期与原话日期不符'
+            yield f'$.milestones[{n}].msg_ids[{j}]', mid, reason
+    for loc, mid in iter_references({k: v for k, v in report.items() if k != 'milestones'}):
         target = index
         if loc.startswith('$.ai_perspectives.dialogues[') and index.resolve(mid).startswith('a_'):
             if replies is None:
@@ -599,6 +734,9 @@ def get_ai_perspectives_view(home, *, preloaded=None):
         profiles.append(dict(tool=_clean(tool, policy.words), session_count=len(sessions), message_count=len(records),
                              style=f'平均每条 {average} 字，其中 {questions} 条有明显问句。',
                              quote=_clean(sample.get('msg', ''), policy.words)[:160], msg_id=sample.get('msg_id', '')))
+    import _chronicle as chronicle
+    rules = preloaded['rules'] if preloaded else chronicle.load_overrides(data)
+    chronicle.edit_tools(profiles, rules, policy)
     comparison = '；'.join(f"{p['tool']}：{p['message_count']} 条消息，{p['style']}" for p in profiles) if len(profiles) > 1 else ''
     items, source = _dialogues(data)
     dialogues = []

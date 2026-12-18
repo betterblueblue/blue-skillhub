@@ -166,14 +166,16 @@ _NOISE = re.compile(r'```[\s\S]*?(?:```|$)|`[^`]*`|(?:https?://|www\.)[^\s，。
                     r'(?:[a-z]:|~|\.{1,2}|[\w.-]+)?[\\/][^\s，。；！？]+|\[已脱敏\]|'
                     r'\b[\w.-]+\.(?:py|js|ts|md|jsonl?|html|txt)\b', re.I)
 _GREETING = re.compile(r'^(?:(?:你好|麻烦你?|帮我|请问|请你?|我想要|能不能|可以吗|给我|先把)[ ，,：:]*)+')
+# 对应 art.js 中的设计图标，保留模板原有的小写标识。
+_DESIGN_ICON = 'BLUEPRINT'.lower()
 _ICONS = [('exam', '考试|备考|模考|考完|考了|成绩|真题|做题|刷题|错题|试题|交卷|行测|申论|复习|面试'), ('code', '代码|脚本|项目|仓库|skill|开发|网页|部署'),
           ('doc', '博客|文章|写作|简历|文档|日记'), ('audio', '英语|口语|录音|音频|听力'),
-          ('headphone', '播客|剪辑|视频'), ('blueprint', '架构|设计|规划|方案|产品'),
+          ('headphone', '播客|剪辑|视频'), (_DESIGN_ICON, '架构|设计|规划|方案|产品'),
           ('ticket', '习惯|健康|锻炼|日程|实验')]
 
 
 _CATEGORIES = dict(exam='考试与练习', code='开发', doc='写作', audio='音频', headphone='播客与视频',
-                   blueprint='设计与规划', ticket='习惯与日程', folder='其他记录')
+                   ticket='习惯与日程', folder='其他记录', **{_DESIGN_ICON: '设计与规划'})
 _MATERIAL = re.compile(r'^[^\u4e00-\u9fffA-Za-z0-9]|尊敬的|此致|敬礼|根据.{0,5}材料|给定资料|阅读以下|'
                        r'下列.{0,12}(?:说法|正确|错误|符合)|参考答案|题目解析|[A-DＡ-Ｄ][.．、：:]|'
                        r'^[0-9]+[、.．]|[甲乙丙丁](?:某|可以|应当|有权)|「.{35}|“.{35}')
@@ -192,9 +194,35 @@ _EXCLAMATION = re.compile(r'(?:哦|噢|啊|呀|哇|嗯|哈|呵|嘿|哎|唉|卧�
                           r'真棒|加油|冲鸭?|好耶|好的?|行吧|继续|开始吧|搞起|走起|奥利给|[\W_])+', re.I)
 
 
+_SYSTEM = re.compile(r'[<>]|_request|delegated task|sub-agent|^\[[^\]\n]{1,32}:\s*the agent\b|^你是.{0,15}子代理', re.I)
+_CHAT = re.compile(r'(?:可以|好的?|行了?|谢谢你?|多谢|牛逼|牛批|哈[咯喽]|你好|你安排吧?|还有啊?|是这样(?:的)?|漂亮|有点意思|'
+                   r'早安|晚安|(?:今天)?(?:我)?(?:要|准备|先|去)?(?:吃饭|休息|睡觉)了?|(?:明早|明天|回头)再(?:看|聊)|没问题|收到|明白了?|知道了?|就这样|搞定了?|做完了?|'
+                   r'(?:帮我|直接|先)?(?:提交(?:并?推送)?|推送|commit|push)(?:一波|一下)?(?:吧|了|啊)?|姓名[+和与]?性别|[\s，。！,.!])+', re.I)
+_JUNK = re.compile(r'(?:the|and|for|img|image|sol|tmp|req|rea|src|onerror|window|xml|json|day\d+|desktop|users|[a-z]|'
+                   r'.*账号|(?:[a-z0-9_-]+[-_])?(?:test|tmp|demo)|(?:demo|sample|tmp)[_-][a-z0-9_-]+)', re.I)
+
+
+_DIALOGUE = re.compile(r'^(?:我|你|咱|他|她|它|这[个些样]|那[个些样就]|按(?:照)?你|提交|推送|帮我|麻烦|请|'
+                       r'可以|还有|谢谢|多谢|你好|怎么|如何|为啥|为什么|是不是|能不能|现在|要睡|更想|想通过|'
+                       r'先把|先帮|再来|继续做|直接做|好的|明白了|收到|算了)')
+_NEGATED_PREP = re.compile(r'^(?:我(?:们)?|先|暂时|暂|就|也|还是|请)*(?:不|没|别|无需|无须|禁止|取消|放弃)')
+
+
+def bad_title(text, *, phrase=False):
+    text = text.strip()
+    if not phrase and (len(text) < 2 or text in ('主播', '条例', '项目', '资料', '工具', '问题', '细节')
+                       or _DIALOGUE.match(text) or re.search(r'[吗呢吧啊呀]$|[。！…]|[，,].*(?:帮|想|问|你|我)', text)):
+        return True
+    return (not text or len(text) > 48 or bool(_SYSTEM.search(text) or _CHAT.fullmatch(text) or _JUNK.fullmatch(text)
+            or re.search(r'[?？/\\`{}=\n]|^好[了的].*做完了|^牛[逼批].*搞定了|\s[A-Za-z]$', text)
+            or _FRAGMENT.fullmatch(text) or _EXCLAMATION.fullmatch(text)))
+
+
 def noise(msg):
     text = common.strip_invisible(msg)
     return (text.startswith(('/', '／')) or common.is_filler(text) or bool(_EXCLAMATION.fullmatch(text))
+            or len(text) > 600 or bool(_SYSTEM.search(text) or _CHAT.fullmatch(text) or _JUNK.fullmatch(text))
+            or common.is_agent_dispatch(text) or bool(re.match(r'^(?:好了.*做完了\s+[a-z]|牛[逼批].*搞定了)', text, re.I))
             or bool(_FRAGMENT.fullmatch(text.rstrip('，。！？!?'))))
 
 
@@ -205,7 +233,7 @@ def _short(msg, topic=''):
     if not _substantial(text) or _MATERIAL.search(text):
         return ''
     parts = [p.strip() for p in re.split('[，,。！？；;：:\n]', text)]
-    parts = [p for p in parts if actions._PREP.search(p) and _substantial(p) and not noise(p)
+    parts = [p for p in parts if actions._PREP.search(p) and not _NEGATED_PREP.match(p) and _substantial(p) and not noise(p)
              and not re.fullmatch(r'(?:啊|哇|哎|嗯|哈|卧槽|我去|好家伙|太牛了|牛逼|这个|那个|真是|又|还|搞什么)+.*', p)
              and not re.search(r'的时候$|^\d+都|(?:已|全部|逐步)完成|完成全部|帮我重构$', p)]
     if not parts:
@@ -214,15 +242,18 @@ def _short(msg, topic=''):
         if version := re.search(r'([Vv]\d+)(?:来)?重构$', phrase):
             return f'重构{version[1]}版本'
         if (re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9_-]{4,10}', phrase)
+                and not any(_JUNK.fullmatch(m[0]) for m in _SUBJECT.finditer(phrase))
+                and not bad_title(actions._PREP.sub('', phrase).strip() or phrase, phrase=True)
                 and not re.search(r'方法论|赛道|路线图|^\d|(?:的|了|啊|呀|吗|呢|吧|然后|一下)$', phrase)):
             return phrase
     # 长句只取动作附近的名词，不把截断的半句话印在纸上。
-    context = topic if topic not in _CATEGORIES.values() and len(topic) <= 13 and '[' not in topic else ''
+    context = topic if (topic not in _CATEGORIES.values() and len(topic) <= 13 and '[' not in topic
+                        and not bad_title(topic) and not actions._PREP.search(topic)) else ''
     for phrase in parts:
         match = actions._PREP.search(phrase)
         nearby = [m for m in _SUBJECT.finditer(phrase) if m.end() >= match.start()-10 and m.start() <= match.end()+12]
         nearby.sort(key=lambda m: min(abs(m.start()-match.end()), abs(m.end()-match.start())))
-        subject = next((m[0] for m in nearby if m[0].lower() not in ('the', 'and', 'for', 'img', 'src', 'onerror', 'window')), context)
+        subject = next((m[0] for m in nearby if not _JUNK.fullmatch(m[0])), context)
         if not subject:
             continue
         if '重构' in phrase:
@@ -239,16 +270,16 @@ def _short(msg, topic=''):
     for pattern, label in [('整理资料', '整理手头的资料'), ('重构', '推敲重构方案'), ('系统|架构', '梳理系统架构'),
                            ('工具', '比较几种工具'), ('流程|方法论|研究一下', '先研究怎么做'),
                            ('计划|路线图', '重新做计划'), ('方向|赛道', '考虑换个方向')]:
-        if re.search(pattern, text):
+        if any(re.search(pattern, p) for p in parts):
             return label
     return ''
 
 
 def _project_name(project):
     # 有的工具把盘符和父目录也编码进了末级目录名。
-    project = re.sub(r'^([a-z])-(?=(?:agent|work|projects?|repos?|code|dev)-)', r'\1--', project.strip('-'), flags=re.I)
+    project = re.sub(r'^([a-z])-(?!-)', r'\1--', project.strip('-'), flags=re.I)
     name = common.topic({'proj': project})
-    if ('[已脱敏]' in name or name in ('(none)', 'none', 'null', 'unknown', 'default', 'untitled', '.', '..', '~')
+    if (bad_title(name) or '[已脱敏]' in name or name in ('(none)', 'none', 'null', 'unknown', 'default', 'untitled', '.', '..', '~')
             or re.fullmatch(r'[a-z]:|[a-f0-9-]{6,}|\d+', name)):
         return ''
     return name
@@ -330,7 +361,8 @@ def _assign(rows, catalog, links):
     return assigned
 
 
-def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, rules):
+def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, rules, report):
+    import _chronicle as chronicle
     names = {t['id']: t['name'] for t in catalog}
     line_index = {(fact['d'], fact['q']): line['name'] for line in lines for fact in line['facts']}
     groups = {}
@@ -346,7 +378,6 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, r
             key = 'topic:' + re.sub(r'\s+', '', title.casefold())
         item = corrected_key or 'obj-' + _key(key)
         if not corrected_key:
-            import _chronicle as chronicle
             item = chronicle._root(rules['merged_stories'], item)
         key = item
         if item in rules['excluded_results']:
@@ -359,6 +390,8 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, r
     preparations = {}
     projects = {}
     for r in reversed(rows):
+        if _SYSTEM.search(r['msg']) or _CHAT.fullmatch(r['msg']):
+            continue
         matches = assigned.get(r['msg_id'], [])
         theme = matches[0] if matches else None
         category = ''
@@ -400,18 +433,52 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, r
             if group:
                 group.update(note=b.get('first_ship') or b['title'], date=b['created_at'])
     for line in lines:
-        if start <= line['last_date'] <= end and line['kind'] != 'closed':
+        if start <= line['last_date'] <= end and line['kind'] != 'closed' and not bad_title(line['name']):
             group = group_for(policy.clean(line['name'].strip()))
             if group:
                 group.update(note=line['question'] or line['status'], date=line['last_date'])
+    # 主线节点有两种：真实原话已在分组里，报告另写的事实只参与统计，不充当原话。
+    priority = {}
+    if report.lines:
+        for key, line in report.stories.items():
+            if key in rules['merged_stories']:
+                continue
+            facts = [f for f in line['extra'] if start <= f['d'] <= end]
+            if key not in groups and not facts:
+                continue
+            group = group_for(line['name'], corrected_key=key)
+            if group is not None:
+                group.update(line=line, facts=facts)
+                priority[key] = 3
+        for key in report.action_claims:
+            if key in groups:
+                priority[key] = 2
+        for promise in report.view['promises']:
+            title = promise['text'].strip(' 。')
+            if not start <= promise['date'] <= end or bad_title(title):
+                continue
+            group = group_for(title)
+            if group is not None:
+                group.update(note='还没办完的承诺', date=promise['date'], promise=True)
     objects = []
     for key, group in groups.items():
         title = group['title']
         prep, ship = len(group['prep']), len(group['ship'])
-        if not (prep or ship or group['progress'] or group['date'] or
-                any(r.get('corrected_id') for r in group['other'])):
+        manual = (key in rules['summary_edits'] or key in rules['merged_stories'].values() or key.startswith('split-'))
+        line = group.get('line')
+        if group.get('promise'):
+            priority.setdefault(key, 2)
+        if not manual and not group['theme_id'] and bad_title(title):
             continue
-        candidates = group['ship'] + group['progress'] + group['prep'] + group['other']
+        if not manual and key not in priority and not (prep or ship or group['progress'] or group['date']):
+            continue
+        actions_only = group['ship'] + group['progress'] + group['prep']
+        candidates = actions_only + group['other']
+        if not manual and key not in priority and not group['date'] and not group['theme_id']:
+            if report.stories and not chronicle.supplement(title, candidates):
+                continue
+            if len(actions_only) == 1 and actions_only[0].get('weak_topic') and not actions_only[0].get('short'):
+                continue
         # 先给每个工具留一条，再按时间补齐，避免最后几条都来自同一工具。
         sources, tools = [], set()
         for row in candidates:
@@ -442,24 +509,68 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, r
             note = policy.clean(group['note']).strip()
             if len(note) <= 80 and not _MATERIAL.search(note) and common.is_clean_utterance(note):
                 summary = note
+        done = bool(ship)
+        progress = len(group['progress'])
+        if key in priority:
+            latest = max([group['date'], *(r['date'] for r in candidates), *(f['d'] for f in group.get('facts', []))])
+            if line:
+                # 里程碑已算过的原话和同一会话当天的追问，不再各记一次推进。
+                covered = {mid for event in line.get('events', []) for mid in event['refs']}
+                sessions = {r['line_session'] for r in actions_only if 'line_session' in r}
+                sessions.update(r['line_session'] for r in group['other'] if r['msg_id'] in covered)
+                progress += len({r['line_session'] for r in group['other'] if 'line_session' in r} - sessions)
+                for fact in group['facts']:
+                    kind = fact.get('kind')
+                    if not kind:
+                        stage = chronicle._stage(fact['q'])
+                        if stage == '完成':
+                            kind = 'done'
+                        elif stage != '推进' and actions._PREP.search(fact['q']) and not _NEGATED_PREP.match(fact['q']):
+                            kind = 'prep'
+                        else:
+                            kind = 'progress'
+                    ship += kind == 'done'
+                    progress += kind == 'progress'
+                    prep += kind == 'prep'
+                last = max([f['d'] for f in line['extra']] + [report.by_id[mid]['date'] for mid in line['refs']], default='')
+                # 完成某一步不代表整条主线结束。手工改的状态优先，完成日期不移到别的窗口。
+                done = bool(ship) or (line['kind'] == 'closed' and start <= last <= end)
+                if line.get('status_date'):
+                    done = line['kind'] == 'closed' and (bool(ship) or start <= line['status_date'] <= end)
+                    if done and not ship:
+                        ship = 1
+            elif group.get('promise'):
+                done = False
+            stamp = '已完成' if done else '未完'
+            summary = f'推进 {progress + ship} 次，准备 {prep} 次。' if prep or ship or progress else (
+                line['status'] if line and start <= last <= end else group['note'] or '这段时间有记录。')
         item = key
         edit = rules['summary_edits'].get(item, {})
         title = policy.clean(edit.get('title', title))
         summary = edit.get('summary', summary)
-        objects.append(dict(id=item, related_themes=sorted(group['related']), kind='shipped' if ship else 'unshipped', icon=icon,
+        objects.append(dict(id=item, related_themes=sorted(group['related']), kind='shipped' if done else 'unshipped', icon=icon,
                             title=title, badge_text=title[:7],
                             stamp_text=stamp if len(stamp) <= 4 else '多次',
-                            date_label=latest, summary=summary,
-                            quote_note=quote,
-                            topic=title, theme_id=group['theme_id'], prep_count=prep, shipped_count=ship,
+                            date_label=latest, last_date=latest, summary=summary,
+                            status=line['status'] if line else ('已完成' if done else '进行中'),
+                            milestones=[dict(date=f['d'], title=f['q'], kind=f['kind']) for f in group.get('facts', [])
+                                        if f.get('kind') in ('done', 'progress', 'prep')],
+                            quote_note=quote, promise_only=bool(group.get('promise') and not line and not candidates),
+                            topic=title, theme_id=group['theme_id'], prep_count=prep, shipped_count=ship, progress_count=progress,
                             sources=[{k: r[k] for k in _FIELDS} for r in sources]))
-    objects.sort(key=lambda o: (o['shipped_count'], o['prep_count'], o['date_label']), reverse=True)
-    shipped = [o for o in objects if o['shipped_count']]
-    waiting = [o for o in objects if not o['shipped_count']]
-    overflow = shipped[4:] + waiting[2:]
-    result = dict(prep_items=list(preparations.values()), shipped_objects=shipped[:4], unshipped_objects=waiting[:2],
+    objects.sort(key=lambda o: (priority.get(o['id'], 0), o['shipped_count'] + o['progress_count'],
+                                o['prep_count'], o['date_label']), reverse=True)
+    shipped = [o for o in objects if o['kind'] == 'shipped']
+    waiting = [o for o in objects if o['kind'] != 'shipped']
+    slots = max(2, 6 - len(shipped)) if priority else 2
+    visible = max(4, sum(o['id'] in report.stories for o in shipped))
+    overflow = shipped[visible:] + waiting[slots:]
+    result = dict(prep_items=list(preparations.values()), shipped_objects=shipped[:visible], unshipped_objects=waiting[:slots],
                   overflow_objects=overflow[:24], overflow_total=len(overflow), compare_default=_compare(objects))
-    return result, len(shipped), len(waiting), sum(o['prep_count'] for o in objects), sum(o['shipped_count'] for o in objects)
+    counts = dict(prep=sum(o['prep_count'] for o in objects), shipped=sum(o['shipped_count'] for o in objects),
+                  progress=sum(o['progress_count'] for o in objects),
+                  advanced=sum(bool(o['shipped_count'] or o['progress_count']) for o in objects))
+    return result, len(shipped), len(waiting), counts
 
 
 def _letter(data_dir, policy, visible):
@@ -569,37 +680,71 @@ def build_desk_data(home, window='90d', project_dir=None, include_offline_snapsh
 
 def _prepare(data_dir, policy, cutoff, extended):
     import _chronicle as chronicle
+    import render
     policy.keep_order = extended
     rows = sorted((r for r in _corpus(data_dir, policy) if r['date'] <= cutoff), key=chronicle.order)
     aliases = common.load_msg_id_aliases(data_dir.parent)
     catalog, links = theme_inputs(data_dir, aliases)
     rules = chronicle.load_overrides(data_dir)
+    report = render.Report(data_dir, policy, rows, _day(cutoff), rules)
+    cited = {mid for key in report.action_sections for _, refs in report.claims[key] for mid in refs}
+    cited.update(report.match(f['d'], f['q']).get('msg_id') for line in report.lines for f in line['facts'])
+    cited.update(mid for line in report.lines for event in line.get('events', []) for mid in event['refs'])
     clues = []
     for row in rows:
         msg = row['msg']
+        # 保留用户写在图片前的准备事项，图片标签本身不参与分组和展示。
+        if '<img' in msg.lower():
+            msg = re.sub(r'<img\b[^>]*>', '', msg, flags=re.I).strip()
+            row = dict(row, msg=msg)
+        if _SYSTEM.search(msg):
+            continue
         if extended:
-            if not chronicle.eligible(msg):
+            if not chronicle.eligible(msg, cited=row['msg_id'] in cited):
                 continue
         elif actions._CODE.fullmatch(msg) or common.is_paste_or_code(msg) or _EXERCISE.search(msg):
             continue
-        kind = 'prep' if actions._PREP.search(msg) else 'other'
-        if extended:
+        kind = 'prep' if actions._PREP.search(msg) and not _NEGATED_PREP.match(msg) else 'other'
+        if extended or report.lines:
             kind = {'完成': 'ship', '推进': 'progress'}.get(chronicle._stage(msg), kind)
         elif _shipped(msg):
             kind = 'ship'
         clues.append(dict(row, kind=kind))
     assigned = _assign(clues, catalog, links)
     groups, titles = {}, {}
-    if extended or any(rules[k] for k in ('excluded_results', 'summary_edits', 'merged_stories', 'split_nodes')):
-        groups, titles = chronicle._groups(clues, assigned, policy, rules, aliases)
+    if extended or report.lines or any(rules[k] for k in ('excluded_results', 'summary_edits', 'merged_stories', 'split_nodes')):
+        groups, titles = chronicle._groups(clues, assigned, policy, rules, aliases, report)
         for sid, members in groups.items():
             for _, row in members:
-                row.update(corrected_id=sid, corrected_title=titles[sid])
+                row.update(corrected_id=sid, corrected_title=titles[sid], weak_topic=(
+                    len(members) == 1 and sid not in report.stories and not _project_name(policy.clean(row['proj']))
+                    and (titles[sid] == row['msg'][:24] or row['kind'] == 'other' or len(groups) > 100)))
                 if row['kind'] == 'prep':
                     row['short'] = policy.clean(_short(policy.clean(row['msg']), titles[sid]))
         clues = [r for r in clues if 'corrected_id' in r]
     return dict(rows=rows, clues=clues, cutoff=cutoff, rules=rules, catalog=catalog, links=links, assigned=assigned,
-                groups=groups, titles=titles, blocked=policy.blocked_sessions, warnings=list(policy.warnings))
+                groups=groups, titles=titles, report=report, blocked=policy.blocked_sessions, warnings=list(policy.warnings))
+
+
+def _suggestions(data, report, bets, freezes):
+    import _memory as memory
+    plan, hold = {}, {}
+    planned = {report.clean(b['title']) for b in bets}
+    held = {report.clean(f['title']) for f in freezes}
+    for promise in report.view['promises']:
+        text = promise['text']
+        if text not in planned:
+            plan[text] = dict(title=text, source='promise')
+        if text not in held and promise in report.overdue:
+            hold[text] = dict(title=text, source='promise')
+    for line in report.lines:
+        title = line['name']
+        if line['kind'] == 'open' and title not in planned:
+            plan.setdefault(title, dict(title=title, source='line'))
+        if line['kind'] == 'stalled' and title not in held:
+            hold.setdefault(title, dict(title=title, source='line'))
+    return dict(plan_candidates=list(plan.values()), hold_candidates=list(hold.values()),
+                public_draft=memory.public_draft(data.parent))
 
 
 def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offline_snapshots=False, today=None,
@@ -644,7 +789,8 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
     promises = list(_dated(common.read_all_promises(data_dir, project_dir, warnings=policy.warnings),
                            'promises.jsonl', policy))
     visible = {r['msg'] for r in rows} if policy.restricted else set()
-    lines = render._eyes_lines(data_dir, md=policy.report(data_dir / 'profile/lines.md', visible))
+    report = prepared['report']
+    lines = [] if report.lines else render._eyes_lines(data_dir, md=policy.report(data_dir / 'profile/lines.md', visible))
 
     def window(key):
         stop = end.isoformat()
@@ -652,6 +798,9 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
             start, stop = date_from, date_to
         elif key == 'all':
             start = rows[0]['date'] if rows else stop
+            if report.lines:
+                start = min([start, *(f['d'] for line in report.stories.values() for f in line['extra']),
+                             *(p['date'] for p in report.view['promises'])])
         elif key in ('month', 'year'):
             start = end.replace(month=1 if key == 'year' else end.month, day=1).isoformat()
         else:
@@ -659,18 +808,22 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
         selected = [r for r in rows if start <= r['date'] <= stop]
         events = [r for r in clues if start <= r['date'] <= stop]
         period = '全部记录里' if key == 'all' else ranges[key]
-        objects, results, waiting, prep, ship = _objects(events, catalog, assigned, bets, lines, policy, start, stop, period, rules)
-        hint = f'去掉这 {prep} 次查资料和准备，剩下 {ship} 次推进，落在 {results} 件事上。'
+        objects, results, waiting, counts = _objects(
+            events, catalog, assigned, bets, lines, policy, start, stop, period, rules, report)
+        prep, advanced = counts['prep'], counts['advanced']
+        advances = counts['shipped'] + counts['progress']
+        hint = f'去掉这 {prep} 次查资料和准备，剩下 {advances} 次推进，落在 {advanced} 件事上。'
         if not prep:
-            hint = f'没有准备记录，{ship} 次推进落在 {results} 件事上。' if ship else '还没有准备或推进记录。'
-        elif not ship:
+            hint = f'没有准备记录，{advances} 次推进落在 {advanced} 件事上。' if advances else '还没有准备或推进记录。'
+        elif not advances:
             hint = f'这 {prep} 次都是准备，还没有记录到实际推进。'
         return dict(range=key, span={'from': start, 'to': stop, 'note': note},
                     range_meta={'range': key, 'from': start, 'to': stop, 'message_count': len(selected),
                                 'prep_count': prep, 'shipped_count': results, 'in_progress_count': waiting},
                     meta=dict(title='言镜 · 行动复盘', warnings=policy.warnings, agent_count=len({norm_agent(r['agent']) for r in selected if r['agent']}),
                               message_count=len(selected), total_corpus_count=len(rows), data_latest_date=latest, blank_days=blank),
-                    headline=dict(total_actions=prep + ship, prep_count=prep, shipped_action_count=ship,
+                    headline=dict(total_actions=prep + advances, prep_count=prep, shipped_action_count=counts['shipped'],
+                                  progress_action_count=counts['progress'],
                                   shipped_count=results, result_count=results, in_progress_count=waiting,
                                   before_prefix=f'{period}，共记下', before_suffix='次准备与推进。',
                                   after_prefix=f'{period}，真正做出结果的有', after_suffix='件。',
@@ -689,6 +842,8 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
                 break
         prepared['extras'] = policy.clean(dict(letter=_letter(data_dir, policy, visible),
                                                ai_eyes=_eyes(data_dir, rows, policy, visible), search_samples=samples))
+        import _chronicle as chronicle
+        chronicle.edit_tools(prepared['extras']['ai_eyes']['agents'], rules, policy)
         prepared['warnings'] = list(policy.warnings)
     data = dict(generated_at=dt.datetime.now().isoformat(timespec='seconds'),
                 ranges=[dict(id=k, label=v) for k, v in ranges.items()], **views[range_id],
@@ -698,6 +853,8 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
         views[range_id] = None
     cleaned = policy.clean(data)
     cleaned.update(prepared['extras'])
+    cleaned['report'] = report.view
+    cleaned['suggestions'] = _suggestions(data_dir, report, bets, freezes)
     # 新验真卡中的关联编号不属于展示文字，不能被自定义词表改写。
     for source, target in zip(bets, cleaned['bets']):
         for field in ('idea_id', 'story_id', 'correction_sig'):

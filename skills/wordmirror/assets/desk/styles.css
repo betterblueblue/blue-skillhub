@@ -120,7 +120,6 @@ nav button {
   font-size: 16px;
   min-height: 42px;
 }
-nav svg,
 .restore svg {
   width: 22px;
   height: 22px;
@@ -132,9 +131,6 @@ nav svg,
 }
 nav button:focus-visible {
   outline-color: var(--paper);
-}
-nav button:hover svg {
-  color: #ffbc51;
 }
 /* 版纸边缘、裁切十字、试印色块 */
 main {
@@ -727,9 +723,6 @@ nav button {
   font-size: 15px;
   gap: 6px;
 }
-nav svg {
-  width: 20px;
-}
 #ranges {
   border: 1px solid #bacbfa66;
   display: flex;
@@ -1307,8 +1300,7 @@ dialog small {
   }
 }
 @media (min-width: 761px) and (max-width: 1000px) {
-  #subtitle,
-  nav svg {
+  #subtitle {
     display: none;
   }
   nav {
@@ -1393,10 +1385,6 @@ dialog small {
     font-size: 14px;
     gap: 4px;
     min-height: 38px;
-  }
-  nav svg {
-    width: 16px;
-    height: 16px;
   }
   main {
     transform: none;
@@ -1624,11 +1612,6 @@ dialog small {
     font-size: 18px;
   }
 }
-@media (max-width: 410px) {
-  nav svg {
-    display: none;
-  }
-}
 @media (max-width: 355px) {
   nav button,
   #ranges {
@@ -1810,13 +1793,6 @@ nav .sync small {
 nav .sync b:before {
   content: '↻  ';
   color: #ffc768;
-}
-kbd {
-  border: 1px solid #b6c9ff90;
-  border-radius: 4px;
-  padding: 0 6px;
-  color: #d7e4ff;
-  font: 14px/1.4 Arial;
 }
 #mode {
   display: flex;
@@ -2707,8 +2683,7 @@ dialog textarea {
   }
 }
 @media (max-width: 850px) {
-  nav .sync small,
-  kbd {
+  nav .sync small {
     display: none;
   }
   .sync {
@@ -3341,5 +3316,422 @@ body {
   }
   .meta h1 {
     font-size: 6.35cqw;
+  }
+}
+
+/* 短笺放在标题上沿，装订夹下方留空。 */
+.noteStrip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-inline: 4.7cqw 33cqw;
+  padding-top: 12px;
+  color: var(--grey);
+  font-size: 14px;
+}
+.noteStrip b,
+.noteStrip button {
+  flex: none;
+  color: var(--blue);
+}
+.noteStrip b {
+  border-left: 3px solid var(--gold);
+  padding-left: 10px;
+}
+.noteStrip span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.noteStrip button {
+  min-height: 32px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+@media (min-width: 761px) {
+  .noteStrip:not([hidden]) + .meta {
+    padding-block: 0 1.4cqw;
+    min-height: clamp(97px, 11vh, 114px);
+  }
+  body:has(.noteStrip:not([hidden])) header {
+    height: 100px;
+  }
+  .noteStrip:not([hidden]) ~ .tools {
+    padding-block: 10px 22px;
+  }
+}
+.reviewHead {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.reviewHead .leaves {
+  flex: 1;
+}
+.reviewHead > button {
+  font-size: 15px;
+}
+.notebook {
+  width: min(740px, 94vw);
+  padding-inline: clamp(18px, 4vw, 52px);
+}
+.notebook .leaves {
+  grid-template-columns: 1.35fr 1fr 1fr;
+}
+.notebook [role=tabpanel] {
+  min-height: min(340px, 44dvh);
+  line-height: 1.85;
+}
+.notebook [role=tabpanel] > h2 {
+  font: 700 25px/1.55 var(--pen);
+  margin: 16px 0 24px;
+}
+.citation {
+  margin: 16px 0;
+  padding-inline: 16px 4px;
+  border-inline-start: 2px solid var(--line);
+}
+.citation blockquote {
+  margin: 0;
+  font: 600 20px/1.65 var(--pen);
+  color: var(--desk);
+  white-space: pre-wrap;
+}
+.citation figcaption {
+  font-size: 14px;
+  margin-top: 4px;
+  color: var(--grey);
+}
+.question {
+  padding: 13px 18px;
+  margin: 22px 0 8px;
+  border: 1px solid var(--gold);
+  border-left-width: 4px;
+  color: var(--desk);
+  background: #ffcf6819;
+  font-weight: 700;
+  line-height: 1.7;
+}
+.readingSection,
+.finding,
+.phrases {
+  max-width: 860px;
+  margin: 30px auto;
+  padding-block: 22px 0;
+  line-height: 1.8;
+  border-top: 1px dashed var(--line);
+}
+.readingSection > h2,
+.finding h2,
+.phrases caption {
+  font-size: 21px;
+  color: var(--blue);
+  font-weight: 800;
+  margin-bottom: 12px;
+  text-align: left;
+  line-height: 1.5;
+}
+.readingSection > p,
+.finding > p:not(.question),
+.months .event p {
+  margin: 10px 0;
+}
+.tracks {
+  margin-block: 16px 0;
+  border-bottom: 1px dashed var(--line);
+  padding-bottom: 10px;
+}
+.tracks + .strip {
+  margin-block: 12px;
+}
+.tracks + .strip .actions {
+  gap: 3px 18px;
+  max-height: 6rem;
+}
+.chron aside .actions {
+  margin-top: 16px;
+  justify-content: center;
+  font-size: 14px;
+}
+.mainStory .event time,
+.months .event time {
+  font-size: 16px;
+}
+.mainStory .citation {
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+}
+.months {
+  max-width: 860px;
+  margin: 24px auto;
+}
+.months .readingSection,
+.finding:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.months .event {
+  grid-template-columns: 28% 1fr;
+  padding-bottom: 36px;
+  line-height: 1.8;
+}
+.months .event p:first-child {
+  margin-top: 0;
+}
+.finding .pair {
+  margin-block: 20px;
+}
+.finding .citation {
+  margin-block: 0;
+}
+.finding .citation:last-child,
+.correction .pair > :last-child .citation {
+  border-color: var(--gold);
+}
+.finding .actions {
+  justify-content: end;
+  font-size: 14px;
+}
+.phrases {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.phrases :is(th, td) {
+  text-align: left;
+  padding: 12px;
+  border-bottom: 1px solid #9daac680;
+}
+.phrases thead {
+  background: #1440db0d;
+  color: var(--grey);
+}
+.phrases th:nth-child(-n+2) {
+  width: 24%;
+}
+.reportFaces {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  row-gap: 16px;
+}
+.reportFaces article {
+  font-size: 15px;
+  line-height: 1.7;
+}
+.reportFaces h2 {
+  margin-top: 9px;
+  font-size: 17px;
+}
+.reportFaces .citation {
+  margin: 10px 0;
+  padding-left: 10px;
+}
+.reportFaces blockquote {
+  font-size: 17px;
+}
+.otherTools {
+  margin-block: -12px 18px;
+}
+.correction + .correction {
+  padding-top: 24px;
+  border-top: 1px dashed var(--line);
+}
+/* 长篇复盘不倾斜整张纸，避免页首和页尾随长度偏移。 */
+#desk:has(#mirror:not([hidden]) .reviewHead) {
+  transform: none;
+}
+@media (max-width: 760px) {
+  .noteStrip {
+    margin-inline: 5cqw;
+    padding-top: 6cqw;
+    font-size: 13px;
+    gap: 9px;
+  }
+  .noteStrip b {
+    display: none;
+  }
+  .noteStrip span {
+    border-left: 3px solid var(--gold);
+    padding-left: 8px;
+  }
+  .noteStrip:not([hidden]) + .meta {
+    padding-top: 2cqw;
+  }
+  .reviewHead {
+    display: grid;
+    gap: 4px;
+  }
+  .reviewHead > button {
+    justify-self: end;
+    font-size: 14px;
+  }
+  .notebook .leaves button {
+    font-size: 14px;
+  }
+  .mainStory .event {
+    grid-template-columns: 83px minmax(0, 1fr);
+  }
+  .mainStory .event time {
+    font-size: 14px;
+  }
+  .citation blockquote {
+    font-size: 18px;
+  }
+  .months .event,
+  .finding .pair,
+  .correction .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .phrases :is(th, td) {
+    padding: 8px 5px;
+    font-size: 14px;
+  }
+  .phrases th:nth-child(2) {
+    width: 30%;
+  }
+  .reportFaces {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .reportFaces article:only-child {
+    grid-column: 1/-1;
+  }
+  .reportFaces article:nth-child(odd) {
+    border-left: 0;
+  }
+  .reportFaces .who {
+    font-size: 14px;
+  }
+}
+
+/* 只在读到的那一处展开修改，不挤占封面。 */
+.piece .tally {
+  font: 500 14px/1.6 var(--sans);
+  word-break: keep-all;
+  font-variant-numeric: tabular-nums;
+  overflow: visible;
+  display: block;
+}
+.piece .tally,
+.piece small {
+  text-wrap: balance;
+  white-space: normal;
+}
+.results {
+  padding: 0;
+  list-style: none;
+  line-height: 1.8;
+}
+.results time,
+.marginNote {
+  color: var(--blue);
+}
+.marginNote {
+  border-left: 3px solid var(--gold);
+  padding-left: 12px;
+  overflow-wrap: anywhere;
+}
+.pencil {
+  color: var(--blue);
+  font: 500 14px/1.5 var(--sans);
+  padding-block: 6px;
+  text-underline-offset: 4px;
+}
+.pencil:is(:hover, :focus-visible, [aria-expanded='true']) {
+  text-decoration: underline;
+}
+.toolHead .who {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.toolHead .who > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toolHead .who small {
+  display: block;
+  color: var(--grey);
+  font-weight: 400;
+}
+.toolHead .pencil,
+.candidate .link {
+  flex: none;
+}
+.responses .actions {
+  justify-content: end;
+  gap: 4px 18px;
+  margin-top: 8px;
+}
+.amend {
+  margin-block: 12px;
+  padding-block: 12px;
+  border-block: 1px dashed var(--line);
+  text-align: left;
+  font: 14px/1.55 var(--sans);
+  color: var(--ink);
+}
+.amend :is(input, select, textarea) {
+  padding: 7px;
+  font: 16px/1.5 var(--sans);
+  border: 1px solid var(--grey);
+  background: #fff9;
+  margin-block: 4px 10px;
+}
+.amend .remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.amend .remember input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--blue);
+}
+.amend .actions {
+  margin-top: 10px;
+  gap: 12px;
+}
+.amend .actions .primary {
+  font: 600 15px/1.5 var(--sans);
+  padding: 7px 16px;
+  min-height: 38px;
+}
+.amend [role=alert]:not(:empty) {
+  color: #812215;
+  margin-top: 10px;
+}
+.publicDraft:has(form) > button {
+  display: none;
+}
+.candidate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.candidate h3 {
+  margin: 3px 0;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .faces {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .faces article + article {
+    margin-top: 16px;
+    padding-top: 16px;
+    border: 0;
+    border-top: 1px dashed var(--line);
+  }
+  .pencil,
+  .amend .actions button {
+    min-height: 44px;
   }
 }

@@ -6,6 +6,7 @@ import re
 import time
 import sys
 from collections import defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 
 import _antiloop as actions
@@ -19,7 +20,7 @@ from _registry import norm_agent
 OVERRIDES = 'desk_overrides.json'
 STATE = 'chronicle_state.json'
 _TABLES = ('excluded_results', 'summary_edits', 'split_nodes', 'merged_stories',
-           'recipe_feedback', 'shelved_actions')
+           'recipe_feedback', 'shelved_actions', 'tool_edits', 'line_statuses', 'added_milestones', 'insight_replies')
 
 
 def _sig(value):
@@ -85,8 +86,119 @@ def _require_stories(home, *ids):
     return stories
 
 
+def edit_tools(cards, rules, policy):
+    for card in cards:
+        tool = norm_agent(card.get('tool') or card.get('id'))
+        edit = rules['tool_edits'].get(tool)
+        if edit and tool not in policy.agents:
+            card.update(policy.clean(edit))
+            if 'brief' in card:
+                card['brief'] = card['summary']
+            if 'role' in card:
+                card['role'] = card['summary']
+
+
+def _report_change(home, p):
+    action = p['action']
+    if action == 'tool_edit':
+        tool = norm_agent(_field(p, 'tool', '工具名'))
+        nickname = _field(p, 'nickname', '工具称呼')
+        if len(nickname) > 12:
+            raise ValueError('工具称呼不能超过 12 个字。')
+        return 'tool_edits', tool, dict(nickname=nickname, summary=_field(p, 'summary', '一句话简介'))
+    title = _field(p, 'title', '标题')
+    if action == 'line_status':
+        status = _field(p, 'status', '主线状态')
+        if status not in ('进行中', '已完成', '已搁置'):
+            raise ValueError('主线状态只能选进行中、已完成或已搁置。')
+        return 'line_statuses', title, dict(status=status, date=desk._day().isoformat())
+    if action == 'milestone_add':
+        kind = _field(p, 'kind', '记录类型')
+        day = _field(p, 'date', '记录日期')
+        if kind not in ('done', 'progress'):
+            raise ValueError('补记只能选成果或进展。')
+        if not common.valid_date(day) or day > desk._day().isoformat():
+            raise ValueError('请填写不晚于今天的有效日期。')
+        return 'added_milestones', p['op_id'], dict(line=_field(p, 'line', '主线'), date=day, kind=kind, title=title)
+    key = _field(p, 'target_id', '观点编号')
+    reply = _field(p, 'reply', '回应方式')
+    if reply not in ('confirm', 'dismiss', 'note'):
+        raise ValueError('请选择认同、划掉或补充背景。')
+    note = _field(p, 'note', '背景说明', reply != 'note')
+    return 'insight_replies', key, dict(title=title, action=reply, note=note)
+
+
+def _save_changes(path, rules, op, payload):
+    # 同时改动反差账或纠正规则时，先检查相关文件，写失败就恢复本次改动。
+    target = next((x for x in rules['ops'] if x.get('undone_by') == op['op_id']), op)
+    undo = target is not op
+    profile = path.parent / 'profile'
+    changes = []
+    with ExitStack() as locks:
+        def ledger(name):
+            file = profile / name
+            locks.enter_context(common.file_lock(file))
+            rows = common.read_ledger(file, fail_fast=True)
+            changes.append((file, rows if file.exists() else None, [dict(r) for r in rows]))
+            return changes[-1][2]
+
+        if target['action'] == 'insight_reply':
+            key = target['key']
+            items = [r for r in ledger('insights.jsonl') if r.get('id') == key]
+            if len(items) > 1:
+                raise ValueError('观点编号重复，请先核对反差账。')
+            if items:
+                row = items[0]
+                fields = ('status', 'reply', 'user_reply')
+                entries = [x for x in rules['ops'] if x.get('table') == 'insight_replies' and x['key'] == key]
+                original = next((x['original'] for x in entries if 'original' in x), None)
+                if original is None:
+                    original = {k: row[k] for k in fields if k in row}
+                if not undo:
+                    op['original'] = original
+                for k in fields:
+                    row.pop(k, None)
+                row.update(original)
+                for entry in entries:
+                    if entry.get('undone_by'):
+                        continue
+                    value = entry['value']
+                    if value['action'] != 'note':
+                        row['status'] = 'confirmed' if value['action'] == 'confirm' else 'dismissed'
+                    row['reply'] = row['user_reply'] = value['note']
+        if not undo and payload.get('save_rule'):
+            value = op['value']
+            if op['action'] == 'tool_edit':
+                text = f"{op['key']}：{value['nickname']}。{value['summary']}"
+            else:
+                label = {'confirm': '认同', 'dismiss': '不要再这样判断', 'note': '补充背景'}[value['action']]
+                text = f"{label}：{value['title']}。{value['note']}"
+            op['saved_rule'] = True
+            ledger('corrections.jsonl').append(dict(date=desk._day().isoformat(), agent='desk', rule=text,
+                                                    correction=text, op_id=op['op_id']))
+        if undo and target.get('saved_rule'):
+            rows = ledger('corrections.jsonl')
+            rows[:] = [r for r in rows if r.get('op_id') != target['op_id'] or r.get('agent') != 'desk']
+        written = []
+        try:
+            for file, old, new in changes:
+                if new != (old or []):
+                    common.atomic_write_jsonl(file, new)
+                    written.append((file, old))
+            common.atomic_write_json(path, rules)
+        except Exception:
+            for file, old in reversed(written):
+                if old is None:
+                    file.unlink(missing_ok=True)
+                else:
+                    common.atomic_write_jsonl(file, old)
+            raise
+
+
 def _change(home, rules, p, signature):
     action = p['action']
+    if action in ('tool_edit', 'line_status', 'milestone_add', 'insight_reply'):
+        return _report_change(home, p)
     if action in ('exclude_result', 'edit_summary'):
         item = _field(p, 'item_id', '事项编号', True) or _field(p, 'story_id', '事项编号', True)
         if item:
@@ -173,6 +285,8 @@ def apply_correction(home, payload):
     path = data / OVERRIDES
     op_id = _field(payload, 'op_id', '操作编号')
     action = _field(payload, 'action', '操作名称')
+    if 'save_rule' in payload and (type(payload['save_rule']) is not bool or action not in ('tool_edit', 'insight_reply')):
+        raise ValueError('只有修改工具或回应观点时可以选择记住规则。')
     signature = _sig(payload)
     with common.file_lock(path):
         rules = load_overrides(data)
@@ -195,7 +309,7 @@ def apply_correction(home, payload):
             if action == 'shelved_promote':
                 result.update(idea_id=key, bet_id=value['bet_id'])
         rules['ops'].append(op)
-        common.atomic_write_json(path, rules)
+        _save_changes(path, rules, op, payload)
         return result
 
 
@@ -221,6 +335,8 @@ def _stage(text):
         return '起念'
     if re.search(r'完成了?(?:第|一部分|一半|初稿|原型|样稿|首版|部分|[0-9]+%)', text):
         return '推进'
+    if re.search(r'考试|考了|模考', text) and not re.search(r'考完|交卷|成绩出来|考试结束|考试通过|通过了考试', text):
+        return '推进' if _PROGRESS.search(text) else '起念'
     if desk._shipped(text) or _FINISH.search(text):
         return '完成'
     return '推进' if _PROGRESS.search(text) else '起念'
@@ -231,13 +347,27 @@ _BOUNDARY = re.compile(r'[，,。！？；;：:\n、]|已经|正式|终于|还�
                        + _TURN.pattern + '|' + _PAUSE.pattern + '|' + _PROGRESS.pattern)
 
 
+def supplement(title, rows):
+    # 只有能叫出名字、反复做过且有实际进展的事项才补在主线后面。
+    if len(rows) < 2 or desk.bad_title(title) or not any(r['kind'] in ('progress', 'ship') for r in rows):
+        return False
+    if len({r['msg'] for r in rows}) < 2:
+        return False
+    named = any(desk._project_name(r['proj']) == title for r in rows)
+    if named and re.search(r'[\u4e00-\u9fff]{3}|[a-zA-Z][_-][a-zA-Z]', title):
+        return True
+    return len(title) >= 3 and sum(title.casefold() in r['msg'].casefold() for r in rows) >= 2
+
+
 def _phrase(text):
     quoted = re.search(r'[《「【“]([^》」】”]{2,24})[》」】”]', text)
-    if quoted:
+    if quoted and not desk.bad_title(quoted[1]):
         return quoted[1]
+    if desk._DIALOGUE.match(text) and not re.match(r'^(?:我|我们)(?:想做|打算|准备|计划|决定|已经|要做|做个|做一个)', text):
+        return ''
     first = _BOUNDARY.split(_PREFIX.sub('', text), 1)[0].strip()
     first = re.sub(r'(?:项目|的|这件事)$', '', first).strip()
-    return first if 2 <= len(first) <= 24 and '[已脱敏]' not in first else ''
+    return first if 2 <= len(first) <= 24 and '[已脱敏]' not in first and not desk.bad_title(first) else ''
 
 
 def _origin(row, assigned, policy):
@@ -268,7 +398,8 @@ def origins(rows, assigned, policy):
         origins_by_id[mid] = key, title
         if key.startswith('topic:'):
             phrase = _phrase(policy.clean(row['msg'])).casefold()
-            if len(phrase) >= 3 and phrase not in ('新项目', '这个项目', '试试看', '整理资料', '优化流程'):
+            if (len(phrase) >= 3 and not re.search(r'^(?:我|你|怎么|能不能|帮我|这个|那个|再来|还有|现在|继续|然后|先把)', phrase)
+                    and phrase not in ('新项目', '试试看', '整理资料', '优化流程', '研究一下', '新方向', '下一步')):
                 phrases[phrase].append(row)
     for matches in phrases.values():
         if len({norm_agent(r['agent']) for r in matches}) < 2:
@@ -282,11 +413,100 @@ def origins(rows, assigned, policy):
     return origins_by_id
 
 
-def _groups(rows, assigned, policy, rules, aliases):
+def _report_topics(report, source, rules, excluded, splits):
+    # 同一个项目有多条主线时，只分配有明确出处的节点，不按目录整批搬过去。
+    if not report.lines:
+        return
+    linked, projects, topics = {}, defaultdict(set), {}
+    protected = set(rules['summary_edits']) | set(rules['merged_stories']) | set(rules['merged_stories'].values())
+    for line in report.lines:
+        name = line['name']
+        if not name or desk.bad_title(name):
+            continue
+        topic = 'topic:' + re.sub(r'\s+', '', name.casefold())
+        sid = story_key(topic)
+        topics[topic] = line
+        events = line.get('events', [])
+        refs = [mid for e in events for mid in e['refs']] + report.sources('lines', name)
+        facts = list(events)
+        if line.get('status_date'):
+            facts.append(dict(d=line['status_date'], q=line['status'], kind='status', refs=[], tool=''))
+        exact = []
+        for fact in line['facts']:
+            date, quote = fact['d'], fact['q']
+            if not common.valid_date(date) or date > report.day:
+                continue
+            row = report.match(date, quote)
+            if row:
+                exact.append(row['msg_id'])
+            elif not fact['quoted'] and not any(e['d'] == date and e['q'] == quote for e in events):
+                facts.append(fact)
+        refs = list(dict.fromkeys(exact + refs))
+        usable = []
+        for mid in refs:
+            if mid not in source or mid in splits or mid in excluded or mid in linked:
+                continue
+            old = source[mid][0]
+            if old.startswith('theme:') or (old != topic and story_key(old) in protected | excluded):
+                continue
+            linked[mid] = topic
+            if old.startswith('topic:') and desk._project_name(report.by_id[mid]['proj']):
+                projects[old].add(topic)
+            usable.append(mid)
+        if sid not in excluded and (usable or facts):
+            report.stories[sid] = dict(line, refs=usable, extra=facts)
+    # 没写进节点的事项判断也必须有可见原话。一个编号只归一件事，不用画像或写作偏好凑成果。
+    for section in report.action_sections:
+        for title, refs in report.claims[section]:
+            title = title.strip(' 。')
+            if desk.bad_title(title) or any(mid in linked for mid in refs):
+                continue
+            topic = 'topic:' + re.sub(r'\s+', '', title.casefold())
+            for mid in refs:
+                if mid not in source or mid in splits or mid in excluded or source[mid][0].startswith('theme:'):
+                    continue
+                if story_key(source[mid][0]) in protected | excluded:
+                    continue
+                linked[mid] = topic
+                report.action_claims[story_key(topic)] = title
+    # 标题或分隔开的关键词须唯一命中。会话按工具分开，多条线共用会话时不猜归属。
+    keywords = defaultdict(set)
+    sessions = defaultdict(set)
+    for topic, line in topics.items():
+        for word in [line['name'], *re.split(r'[ ·：:、（），,()]+', line['name'])]:
+            if len(word) >= 2 and not desk.bad_title(word) and word not in ('开发', '学习', '复习', '设计', '计划'):
+                keywords[word.casefold()].add(topic)
+    for mid, (old, _) in source.items():
+        if old.startswith('theme:') or mid in splits or mid in excluded or story_key(old) in protected | excluded:
+            continue
+        row = report.by_id[mid]
+        if mid not in linked:
+            text = row['msg'].casefold()
+            hits = {topic for word, options in keywords.items() if word in text for topic in options}
+            if len(hits) == 1:
+                linked[mid] = hits.pop()
+        if row['sid'] and mid in linked:
+            sessions[norm_agent(row['agent']), row['sid']].add(linked[mid])
+    for mid, (old, title) in source.items():
+        if old.startswith('theme:') or mid in splits or mid in excluded or story_key(old) in protected | excluded:
+            continue
+        row = report.by_id[mid]
+        options = sessions.get((norm_agent(row['agent']), row['sid'])) or projects.get(old, ())
+        target = linked.get(mid) or (next(iter(options)) if len(options) == 1 else old)
+        if target in topics and story_key(target) not in excluded:
+            report.stories.setdefault(story_key(target), dict(topics[target], refs=[], extra=[]))
+        key = story_key(target)
+        line = report.stories.get(key)
+        if target != old or line:
+            source[mid] = target, line['name'] if line else report.action_claims.get(key, title)
+
+
+def _groups(rows, assigned, policy, rules, aliases, report):
     groups, names = defaultdict(list), {}
     splits = {common.resolve_msg_id(None, k, aliases=aliases): v for k, v in rules['split_nodes'].items()}
     excluded = {common.resolve_msg_id(None, k, aliases=aliases) for k in rules['excluded_results']}
     source = origins(rows, assigned, policy)
+    _report_topics(report, source, rules, excluded, splits)
     for row in rows:
         key, title = source[row['msg_id']]
         original = story_key(key)
@@ -299,7 +519,20 @@ def _groups(rows, assigned, policy, rules, aliases):
             continue
         if sid not in names or sid == original:
             names[sid] = title
+        if (desk.bad_title(title) and not key.startswith('theme:') and mid not in splits
+                and sid not in rules['summary_edits'] and original == sid):
+            continue
+        if sid in report.stories:
+            line = report.stories[sid]
+            row['line_session'] = (norm_agent(row['agent']), row['sid'] or mid, row['date'])
+            if any(mid in e['refs'] for e in line.get('events', [])):
+                row['kind'] = 'other'  # 成果按里程碑算一次，不再按所引原话重复计数。
         groups[sid].append((original, row))
+    for key, line in report.stories.items():
+        sid = _root(rules['merged_stories'], key)
+        if sid not in excluded and key == sid and line['extra']:
+            groups.setdefault(sid, [])
+            names.setdefault(sid, line['name'])
     return groups, names
 
 
@@ -307,8 +540,9 @@ def _sources(data, policy):
     return list(desk._corpus(data, policy, context=True))
 
 
-def eligible(text):
+def eligible(text, *, cited=False):
     return not (desk.noise(text) or common.is_paste_or_code(text) or desk._EXERCISE.search(text)
+                or re.search(r'^[A-Za-z]:[\\/]', text) or (not cited and re.search(r'[?？]\s*$', text))
                 or (desk._CODE_RESULT.search(text) and not actions._PREP.search(text)))
 
 
@@ -332,9 +566,13 @@ def _evidence(data, policy, aliases, groups):
     return linked
 
 
-def _build_story(sid, members, title, edit, evidence, idle, signature, now, policy):
+def _build_story(sid, members, title, edit, evidence, idle, signature, now, policy, line=None):
     nodes, tools = [], {}
-    for _, row in members:
+    refs = set(line['refs']) if line else set()
+    event_refs = {mid for event in line.get('events', []) for mid in event['refs']} if line else set()
+    for origin, row in members:
+        if row['msg_id'] in event_refs or (refs and origin == sid and row['msg_id'] not in refs):
+            continue
         msg = row['msg']
         stage = _stage(msg)
         text = policy.clean(msg).strip()
@@ -343,18 +581,97 @@ def _build_story(sid, members, title, edit, evidence, idle, signature, now, poli
         nodes.append(dict(node_id='node-' + desk._key(row['msg_id']), date=row['date'], stage=stage,
                           tool=tool, msg_id=row['msg_id'], msg_fp=common.message_fingerprint(row),
                           excerpt=text[:180], summary=text[:72]))
-    done = any(n['stage'] == '完成' for n in nodes)
+    # 后续又提出目标、卡住或继续推进，就不能凭以前完成的一步判定整件事结束。
+    done = bool(nodes and nodes[-1]['stage'] == '完成')
     paused = any(name in (actions.FREEZES, 'freezes.jsonl') and status in ('paused', 'dropped')
                  for name, status, _ in evidence)
     active = any(name == actions.BETS and status == 'active' for name, status, _ in evidence)
     status = '已完成' if done else '已搁置' if (idle or paused) and not active else '进行中'
+    extra = {}
+    if line:
+        status = {'closed': '已完成', 'stalled': '已搁置', 'open': '进行中'}[line['kind']]
+        question = '现在的问题是：' + line['question'] if line['question'] else ''
+        extra = dict(source='report', question=question, msg_ids=line['refs'])
+        for fact in line['extra']:
+            # 报告的叙述不冒充用户原话，也不给它生成假的原话编号。
+            stage = {'done': '完成', 'progress': '推进', 'prep': '准备', 'status': status}.get(fact.get('kind'))
+            tool = fact.get('tool', '')
+            if tool:
+                tools.setdefault(norm_agent(tool), tool)
+            nodes.append(dict(node_id='fact-' + desk._key(sid + fact['d'] + fact['q']), date=fact['d'],
+                              stage=stage or _stage(fact['q']), tool=tool, msg_id=next(iter(fact.get('refs', [])), ''),
+                              excerpt='', summary=fact['q']))
+        nodes.sort(key=lambda n: n['date'])
     return dict(story_id=sid, title=policy.clean(edit.get('title', title)),
                 summary=policy.clean(edit.get('summary', nodes[-1]['summary'])), status=status,
                 tools=list(tools.values()), first_date=nodes[0]['date'], last_date=nodes[-1]['date'],
-                message_count=len(nodes), content_hash=signature, updated_at=now, nodes=nodes)
+                message_count=len(nodes), content_hash=signature, updated_at=now, nodes=nodes, **extra)
 
 
-def _comparisons(stories, rules, day, policy):
+def _report_shifts(report, rules):
+    view = report.view
+    items = view['noticed'] + view['timeline']['before_after'] + view['timeline']['linked']
+    items += [x for x in view['insights'] if x['status'] == 'active' or x.get('action')]
+    seen = set()
+    for item in items:
+        nodes = []
+        for q in sorted(item['quotes'], key=lambda q: q['date']):
+            row = report.match(q['date'], q['text'])
+            if not row or row['msg_id'] in rules['excluded_results']:
+                continue
+            nodes.append(dict(date=q['date'], excerpt=q['text'], msg_id=row['msg_id'], tool=report.clean(row['agent'])))
+        if len(nodes) < 2 or nodes[0]['date'] == nodes[-1]['date']:
+            continue
+        before, after = nodes[0], nodes[-1]
+        key = 'shift-' + desk._key(before['msg_id'] + ':' + after['msg_id'])
+        if key in seen or before['excerpt'] == after['excerpt']:
+            continue
+        seen.add(key)
+        topic = item.get('title') or item.get('fact') or item.get('commentary') or before['excerpt']
+        summary = item.get('commentary') or item.get('fact') or topic
+        yield dict(shift_id=key, topic=topic, story_id='', before=before, after=after, turn_date=after['date'],
+                   turn_reason=summary, summary=summary, question=item['question'], source='report',
+                   target_id=item['target_id'], reply=item.get('reply', ''), action=item.get('action', ''))
+
+
+def _report_recipes(report, rules, stories):
+    import render
+    story_ids = {n['msg_id']: s['story_id'] for s in stories for n in s['nodes'] if n['msg_id']}
+    seen = set()
+    entries = list(report.corrections)
+    for section, field in [('habits', 'rules'), ('habits', 'rhythm'), ('portrait', 'best_way')]:
+        for line in report.view[section][field]:
+            quotes, rule = render._extract_quotes(line)
+            date, quote, _ = quotes[0] if quotes else ('', '', '')
+            entries.append((rule.strip(' ：:—-。'), quote, date, report.sources(section, line)))
+    for rule, quote, date, ids in entries:
+        if not rule or rule in seen:
+            continue
+        seen.add(rule)
+        if ids and not quote:
+            row = report.by_id[ids[0]]
+            date, quote = row['date'], report.clean(row['msg'])
+        title = re.split(r'——|：|。', rule, 1)[0]
+        key = 'recipe-' + desk._key(rule)
+        feedback = rules['recipe_feedback'].get(key, {})
+        yield dict(recipe_id=key, title=title, summary=rule, quote=quote, date=date, source='report',
+                   detail=rule + (f'「{quote}」' if quote else ''), counterexample='',
+                   supporting_story_ids=list(dict.fromkeys(story_ids[mid] for mid in ids if mid in story_ids)),
+                   feedback_status=feedback.get('status', 'pending'), note=report.clean(feedback.get('note')))
+
+
+def _other_ideas(report, day):
+    for promise in report.overdue:
+        yield promise['text'], promise['ref'] or promise['text'], promise['days_open'], 1, '未结承诺'
+    for item in report.view['insights']:
+        if item['status'] != 'active':
+            continue
+        last = max((q['date'] for q in item['quotes']), default='')
+        idle = (day - desk._day(last)).days if last else 0
+        yield re.split('[，。？]', item['fact'])[0], item['fact'], idle, len(item['quotes']), '待核对'
+
+
+def _comparisons(stories, rules, day, policy, report):
     shifts, ideas, recipes = [], [], []
     completed, pending = [], []
     for story in stories:
@@ -363,22 +680,34 @@ def _comparisons(stories, rules, day, policy):
             (completed if story['status'] == '已完成' else pending).append(story)
         before = nodes[0]
         for node in nodes[1:]:
-            if node['stage'] != '转折':
+            if report.view['has_report'] or node['stage'] != '转折' or node['date'] == before['date']:
                 continue
             shifts.append(dict(shift_id='shift-' + desk._key(sid + node['node_id']), topic=story['title'],
                                story_id=sid, before=before, after=node, turn_date=node['date'], turn_reason=node['summary']))
             before = node
         last = nodes[-1]
         idle = (day - desk._day(last['date'])).days
-        if len(nodes) >= 3 and idle >= 60 and story['status'] != '已完成':
+        if (story.get('source') == 'report' and story['status'] == '已搁置') or (
+                len(nodes) >= 3 and idle >= 60 and story['status'] != '已完成' and not desk.bad_title(story['title'])):
             key = 'idea-' + desk._key(sid)
             action = rules['shelved_actions'].get(key, {})
             if action or story['status'] == '已搁置':
                 ideas.append(dict(idea_id=key, story_id=sid, title=story['title'], chat_count=len(nodes),
                                   idle_days=idle, last_stage=last['stage'], last_msg_id=last['msg_id'],
-                                  last_excerpt=last['excerpt'], status=action.get('status', 'active'),
+                                  last_excerpt=last['excerpt'] or last['summary'], status=action.get('status', 'active'),
                                   bet_id=action.get('bet_id', '')))
-    if completed and pending:
+    if report.view['has_report'] or any(x['status'] == 'active' or x.get('action') for x in report.view['insights']):
+        shifts = list(_report_shifts(report, rules))
+    else:
+        for shift in shifts:
+            shift['target_id'] = shift['shift_id']
+            change = rules['insight_replies'].get(shift['shift_id'])
+            if change:
+                shift.update(action=change['action'], reply=policy.clean(change['note']))
+        shifts = [s for s in shifts if s.get('action') != 'dismiss']
+    if report.view['has_report'] or report.corrections:
+        recipes = list(_report_recipes(report, rules, stories))
+    elif completed and pending:
         for stage, title in [('转折', '卡住时换一种做法'), ('推进', '先做出能试的一版'), ('完成', '给第一步定一个能核对的结果')]:
             support = [s for s in completed if any(n['stage'] == stage for n in s['nodes'])]
             other = next((s for s in pending if all(n['stage'] != stage for n in s['nodes'])), None)
@@ -391,7 +720,23 @@ def _comparisons(stories, rules, day, policy):
             recipes.append(dict(recipe_id=key, title=policy.clean(title), detail=policy.clean(detail),
                                 supporting_story_ids=[s['story_id'] for s in support], counterexample=other['story_id'],
                                 feedback_status=feedback.get('status', 'pending'), note=policy.clean(feedback.get('note', ''))))
-    return dict(viewpoint_shifts=shifts, recipes=recipes, shelved_ideas=ideas)
+    report_ids = set(report.stories)
+    first = [i for i in ideas if i['story_id'] in report_ids]
+    seen = {i['title'] for i in first}
+    for title, summary, idle, count, stage in _other_ideas(report, day):
+        if desk.bad_title(title) or title in seen:
+            continue
+        seen.add(title)
+        sid = story_key(stage + ':' + title)
+        key = 'idea-' + desk._key(sid)
+        action = rules['shelved_actions'].get(key, {})
+        first.append(dict(idea_id=key, title=title, story_id=sid, chat_count=count, idle_days=idle,
+                          last_stage=stage, last_msg_id='', last_excerpt=summary, status=action.get('status', 'active'),
+                          bet_id=action.get('bet_id', '')))
+    first.extend(i for i in ideas if i['title'] not in seen)
+    for item in first:
+        item.update(count=item['chat_count'], days_stalled=item['idle_days'], summary=item['last_excerpt'])
+    return dict(viewpoint_shifts=shifts, recipes=recipes, shelved_ideas=first)
 
 
 def _cache(data):
@@ -412,7 +757,8 @@ def _privacy_sig(policy):
 INPUTS = ('user_messages.jsonl', 'corpus_all.jsonl', 'corpus_dedup.jsonl', 'msg_id_aliases.json',
           'themes.json', 'theme_links.jsonl', OVERRIDES, 'privacy/exclude.json', 'privacy/redact.txt',
           'layers/redact_list.json', actions.BETS, actions.FREEZES, 'freezes.jsonl', 'promises.jsonl',
-          'insights.jsonl', 'profile/insights.jsonl')
+          'insights.jsonl', 'profile/insights.jsonl', 'profile/corrections.jsonl', 'report_evidence.json',
+          'profile/lines.md', 'profile/portrait.md', 'profile/habits.md', 'profile/noticed.md', 'profile/timeline.md')
 
 
 def _stamp(path):
@@ -424,43 +770,48 @@ def _stamp(path):
 
 
 def _input_sig(data, day, policy):
-    return _sig([day.isoformat(), _privacy_sig(policy), [_stamp(data / name) for name in INPUTS]])
+    return _sig(['主线里程碑-v3', day.isoformat(), _privacy_sig(policy), [_stamp(data / name) for name in INPUTS]])
 
 
 def _compute(data, day, previous, policy, rules, mode, input_sig, preloaded=None):
     now = _now()
     aliases = common.load_msg_id_aliases(data.parent)
-    if preloaded and preloaded.get('cutoff') == day.isoformat():
-        rows, groups, titles = preloaded['clues'], preloaded['groups'], preloaded['titles']
-        catalog, links = preloaded['catalog'], preloaded['links']
-        policy.blocked_sessions.update(preloaded['blocked'])
-    else:
-        rows = [r for r in _sources(data, policy) if r['date'] <= day.isoformat() and eligible(r['msg'])]
-        rows.sort(key=order)
-        catalog, links = desk.theme_inputs(data, aliases)
-        assigned = desk._assign(rows, catalog, links)
-        groups, titles = _groups(rows, assigned, policy, rules, aliases)
+    # 离线、服务和手动同步必须用同一批原话、同一套清洗与分组规则。
+    if not preloaded or preloaded.get('cutoff') != day.isoformat():
+        preloaded = desk._prepare(data, policy, day.isoformat(), True)
+    groups, titles = preloaded['groups'], preloaded['titles']
+    catalog, links = preloaded['catalog'], preloaded['links']
+    policy.blocked_sessions.update(preloaded['blocked'])
+    report = preloaded['report']
     evidence = _evidence(data, policy, aliases, groups)
     old = {s['story_id']: s for s in previous.get('stories', [])} if mode != 'full' else {}
     changed, unchanged, stories = [], [], []
     privacy_sig = _privacy_sig(policy)
     fingerprints = []
+    manual = set(rules['summary_edits']) | set(rules['merged_stories'].values())
+    manual.update(x['target_story_id'] for x in rules['split_nodes'].values())
+    themed = {story_key('theme:' + t['id']) for t in catalog}
     for sid, members in groups.items():
+        line = report.stories.get(sid)
+        if not line and sid not in manual | themed and sid not in report.action_claims:
+            if report.stories and not supplement(titles[sid], [r for _, r in members]):
+                continue
+            if len(members) == 1:
+                row = members[0][1]
+                if _stage(row['msg']) == '起念' and (not desk._project_name(policy.clean(row['proj'])) or len(groups) > 100):
+                    continue
         edit = rules['summary_edits'].get(sid, {})
         idle = len(members) >= 3 and (day - desk._day(members[-1][1]['date'])).days >= 60
         inputs = [(origin, r['msg_id'], common.message_fingerprint(r), r['date'], r['agent'], _sig(r['msg']))
                   for origin, r in members]
         fingerprints.extend(inputs)
-        signature = _sig([inputs, titles[sid], edit, rules['excluded_results'].get(sid), evidence[sid], idle, privacy_sig])
+        signature = _sig([inputs, titles[sid], edit, rules['excluded_results'].get(sid), evidence[sid], idle, privacy_sig, line])
         if sid in old and old[sid]['content_hash'] == signature:
             unchanged.append(sid)
             stories.append(old[sid])
         else:
             changed.append(sid)
-            stories.append(_build_story(sid, members, titles[sid], edit, evidence[sid], idle, signature, now, policy))
-    manual = set(rules['summary_edits']) | set(rules['merged_stories'].values())
-    manual.update(x['target_story_id'] for x in rules['split_nodes'].values())
-    themed = {story_key('theme:' + t['id']) for t in catalog}
+            stories.append(_build_story(sid, members, titles[sid], edit, evidence[sid], idle, signature, now, policy, line))
 
     def priority(story):
         key = story['story_id']
@@ -470,12 +821,20 @@ def _compute(data, day, previous, policy, rules, mode, input_sig, preloaded=None
         return rank, story['last_date'], story['message_count'], key
 
     stories.sort(key=priority, reverse=True)
+    ordered = {key: i for i, key in enumerate(report.stories)}
+    stories.sort(key=lambda s: ordered.get(s['story_id'], len(ordered)))
+    if len(stories) > 100:
+        required = manual | themed | ordered.keys()
+        stories = [s for i, s in enumerate(stories) if i < 100 or s['story_id'] in required]
+        kept = {s['story_id'] for s in stories}
+        changed = [k for k in changed if k in kept]
+        unchanged = [k for k in unchanged if k in kept]
     watermark = dict(synced_at=now, message_count=len(fingerprints), messages_sig=_sig(fingerprints),
                      overrides_sig=_sig(rules), themes_sig=_sig([catalog, links]), last_mode=mode,
                      aliases_sig=_sig(aliases), privacy_sig=privacy_sig, inputs_sig=input_sig,
                      last_recomputed_count=len(changed), last_unchanged_count=len(unchanged))
     state = dict(version=1, watermark=watermark, as_of=day.isoformat(), privacy_sig=privacy_sig,
-                 stories=stories, **_comparisons(stories, rules, day, policy))
+                 stories=stories, **_comparisons(stories, rules, day, policy, report))
     state['checksum'] = _sig(state)
     return state, changed, unchanged
 

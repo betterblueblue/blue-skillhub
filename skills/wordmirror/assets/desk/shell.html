@@ -31,13 +31,14 @@
 <a class="skip" href="#desk">跳到正文</a>
 <header><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M3 5H16V28L3 32ZM33 5H20V28L33 32Z"/><path stroke="#E8921A" d="M7 11H12M7 16H12M7 21H12M24 11H29M24 16H29M24 21H29"/></svg><b>言镜</b><span id="subtitle">行动复盘</span></div>
 <div id="mode" role="tablist" aria-label="切换模式"><button role="tab" id="workTab" aria-controls="work" data-act="work" aria-selected="true">行动</button><button role="tab" id="mirrorTab" aria-controls="mirror" tabindex="-1" data-act="mirror" aria-selected="false">复盘</button></div>
-<nav aria-label="查找和更新"><button data-act="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15L22 22"/></svg>搜原话 <kbd>/</kbd></button><button class="sync" data-act="sync"><b>手动更新</b><small id="stamp">仅手动同步</small></button></nav></header>
+<nav aria-label="更新"><button class="sync" data-act="sync"><b>手动更新</b><small id="stamp">仅手动同步</small></button></nav></header>
 <div class="readonly" hidden></div>
 <main id="desk" tabindex="-1">
 <svg class="crop" aria-hidden="true"><use href="#crop"/></svg><svg class="crop bottom" aria-hidden="true"><use href="#crop"/></svg>
 <svg class="proof" aria-hidden="true" viewBox="0 0 112 16"><path fill="#121D3A" d="M1 2H16V14H1Z"/><path fill="#1440DB" d="M17 2H32V14H17Z"/><path fill="url(#dots)" d="M33 2H48V14H33Z"/><path fill="#E8921A" d="M49 2H56V14H49Z"/><path stroke="#1440DB" d="M63 3H86M63 7H86M63 11H86"/><use href="#registration" x="93" width="16" height="16" color="#1440DB"/></svg>
 <svg class="binder" viewBox="0 0 72 75" aria-hidden="true"><use href="#binder"/></svg>
 <div id="work" role="tabpanel" aria-labelledby="workTab">
+<div class="noteStrip" hidden><b>给现在的你</b><span></span><button type="button" data-act="readNote" aria-haspopup="dialog">读短笺 · 看画像</button></div>
 <div class="meta"><h1 aria-live="polite"><span id="lead"></span> <span class="number"><span id="num"></span><svg viewBox="0 0 110 76" aria-hidden="true"><use href="#circle"/></svg></span> <span id="unit"></span></h1><div class="period"><b></b><div></div><small></small></div></div>
 <section class="stage" aria-label="行动记录">
 <div class="under" inert></div>

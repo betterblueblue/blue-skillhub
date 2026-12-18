@@ -277,6 +277,38 @@ def test_perspectives_precedence_and_exclusion(box):
         assert not view['dialogues'] and not view['tool_profiles'] and '分享' not in str(view)
 
 
+def test_report_cards_and_private_sources(box):
+    import _memory as m
+    sources(box)
+    dump(box.data / 'privacy/exclude.json', {})
+    report = evidence()
+    report['sections'] = dict(
+        portrait='## 一句话素描\n你习惯先问清范围。\n## 基本情况\n- 曾在虚构港工作。\n## 你的脾气与红线\n- 隐私不进库\n'
+                 '## 跟你合作最顺的方式\n- 先确认再动手。\n## 这版改了上一版什么（改错要认）\n曾经写错。',
+        habits='## 怎么跟你说话\n1. **讨论架构别直接改代码**——「先画轮廓」（' + DAY + '）\n'
+               '2. **说人话，禁黑话**\n## 跟你搭伙的节奏\n- 先给一个例子。')
+    report['claims'][0].update(section='habits', text='讨论架构别直接改代码', msg_ids=['u_c'], tool='moon')
+    dump(box.data / m.REPORT, report)
+    jsonl(box.profile / 'corrections.jsonl', [dict(rule='写作按大纲，不添油加醋', date=DAY)])
+    scenes = m.get_memory_view(box.data.parent)['scenes']
+    assert all(scenes[k] for k in m.PRIVATE) and not scenes['public']
+    assert all(t not in str(scenes) for t in ['虚构港', '曾经写错', '改错要认'])
+    assert '隐私不进库' in str(scenes['coding']) and '按大纲' in str(scenes['writing'])
+    assert '说人话' in str(scenes['writing']) and '先给一个例子' in str(scenes['general'])
+    assert scenes['coding'][0]['sources'] == dict(tools=['moon'], msg_ids=['u_c'])
+    home = box.data.parent
+    key = scenes['coding'][0]['card_id']
+    m.apply_memory_action(home, dict(action='toggle', op_id='keep', card_id=key, enabled=True))
+    report['sections']['habits'] += '\n- 先写集成测试'
+    dump(box.data / m.REPORT, report)
+    fresh = m.get_memory_view(home, 'coding')['scenes']['coding']
+    assert next(c for c in fresh if c['card_id'] == key)['enabled']
+    new_key = next(c for c in fresh if c['text'] == '先写集成测试')['card_id']
+    assert m.apply_memory_action(home, dict(action='dismiss', op_id='dismiss', card_id=new_key))['dismissed']
+    dump(box.data / 'privacy/exclude.json', dict(agents=['moon']))
+    assert all(not cards for cards in m.get_memory_view(box.data.parent)['scenes'].values())
+
+
 def test_self_check_rejects_broken_records(box):
     import _memory as m
     import _chronicle as c

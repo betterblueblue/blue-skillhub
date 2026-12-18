@@ -22,6 +22,9 @@ from _privacy import RedactionError
 
 
 _MAX_BODY = 64 * 1024
+_REPORT_POSTS = {'/api/report/tool': 'tool_edit', '/api/report/line': 'line_status',
+                 '/api/report/noticed': 'insight_reply', '/api/report/undo': 'undo'}
+_ISOLATED = ('/api/public/save', '/api/public/draft')
 _CSP = render.CSP + "; frame-ancestors 'none'"
 
 
@@ -33,8 +36,9 @@ _DESK_FILES = ('corpus_dedup.jsonl', 'corpus_all.jsonl', 'user_messages.jsonl', 
                chronicle.OVERRIDES, chronicle.STATE, 'ai_messages.jsonl', 'stats_agents.json', 'themes.json',
                'theme_links.jsonl', actions.BETS, actions.FREEZES, 'promises.jsonl', 'user_writebacks.jsonl',
                'profile/lines.md', 'profile/note.md', 'profile/insights.jsonl', 'profile/ai-eyes.md',
+               'profile/corrections.jsonl', 'profile/portrait.md', 'profile/habits.md', 'profile/noticed.md', 'profile/timeline.md',
                'privacy/exclude.json', 'privacy/redact.txt', 'layers/redact_list.json',
-               'freezes.jsonl', 'insights.jsonl', memory.REPORT, 'eyes_script.json', 'profile/eyes_script.json')
+               'freezes.jsonl', 'insights.jsonl', 'layers/public.md', memory.REPORT, 'eyes_script.json', 'profile/eyes_script.json')
 
 
 def _fingerprint(paths):
@@ -68,8 +72,11 @@ class _Server(ThreadingHTTPServer):
             prepared = self.prepared(stamp)
             if name in self.views:
                 return self.views[name]
-            if name == 'chronicle':
-                view = chronicle.get_chronicle_view(self.data_dir.parent, preloaded=prepared)
+            if name == 'report':
+                view = prepared['report'].view if prepared else render.report_view(self.data_dir.parent)
+            elif name == 'chronicle':
+                view = dict(chronicle.get_chronicle_view(self.data_dir.parent, preloaded=prepared),
+                            report=self.review_payload('report'))
             else:
                 view = memory.get_ai_perspectives_view(self.data_dir.parent, preloaded=prepared or None)
             if stamp == _fingerprint(self.desk_paths):
@@ -106,6 +113,7 @@ class _Server(ThreadingHTTPServer):
                 stamp = current
             else:
                 raise OSError('本地记录正在更新，请稍后再试。')
+            self.views['report'] = data['report']
             snapshots = data.pop('offline_snapshots')
             fields = next(view.keys() for view in snapshots.values() if view)
             snapshots[period] = {k: data[k] for k in fields}
@@ -183,6 +191,15 @@ def _execute(path, data, project, fields):
     common.assert_not_in_skill_dir(data)
     if path == '/api/sync':
         return chronicle.sync_chronicle(data.parent, full=bool(fields.get('full')))
+    if path in _REPORT_POSTS:
+        action = _REPORT_POSTS[path]
+        if action == 'line_status' and ('line' in fields or fields.get('action') == 'milestone_add'):
+            action = 'milestone_add'
+        if action == 'insight_reply':
+            fields = dict(fields, reply=fields.get('action'))
+        elif fields.get('action', action) != action:
+            raise ValueError('请选择与页面相符的操作。')
+        return chronicle.apply_correction(data.parent, dict(fields, action=action))
     if path == '/api/correction':
         return chronicle.apply_correction(data.parent, fields)
     if path in ('/api/freeze', '/api/bet'):
@@ -257,7 +274,7 @@ class _Handler(BaseHTTPRequestHandler):
         hosts = self.headers.get_all('Host', [])
         if len(hosts) != 1 or hosts[0] not in self.server.hosts:
             return False
-        if self.command != 'POST':
+        if self.command != 'POST' and self.path.partition('?')[0] != '/api/public/draft':
             return True
         tokens = self.headers.get_all('X-WM-Token', [])
         if len(tokens) != 1 or not hmac.compare_digest(tokens[0].encode('latin1'), self.server.token.encode('ascii')):
@@ -269,14 +286,19 @@ class _Handler(BaseHTTPRequestHandler):
             if len(values) != 1:
                 return False
             value = values[0]
-            if value not in self.server.origins and not (name == 'Referer' and any(
-                    value.startswith(origin + '/') for origin in self.server.origins)):
+            origins = self.server.origins
+            if self.path.partition('?')[0] in (*_REPORT_POSTS, *_ISOLATED):
+                origins = {'http://' + hosts[0]}
+            if value not in origins and not (name == 'Referer' and any(
+                    value.startswith(origin + '/') for origin in origins)):
                 return False
         return True
 
     def _get(self, path, params):
         data, project = self.server.data_dir, self.server.project_dir
         period = params.get('range', '30d')
+        if path == '/api/public/draft':
+            return self._send(dict(public_draft=memory.public_draft(data.parent)))
         if path == '/favicon.ico':
             return self._send('', 204, html=True)
         # 公开名片走独立读取器，不读取私人清单。缓存命中也必须先检查清单。
@@ -294,6 +316,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(dict(markdown=markdown, filename=f'wordmirror-{scene}.md'))
         if path == '/api/letters':
             return self._send(dict(letters=memory.list_letters(data.parent, params.get('include_archived') == '1')))
+        if path == '/api/report':
+            return self._send(self.server.review_payload('report'))
         if path == '/api/perspectives':
             return self._send(self.server.review_payload('perspectives'))
         if path == '/api/chronicle':
@@ -338,7 +362,17 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             return self._error(400, '请提交有效的 JSON 对象。')
         with self.server.data_lock:
-            result = _post(path, self.server.data_dir, self.server.project_dir, fields)
+            if path == '/api/public/save':
+                # 名片请求不经过私人操作账本，也不读取脱敏清单。
+                op = memory._text(fields.get('op_id'), '操作编号')
+                signature = chronicle._sig(fields)
+                if self.server.public_ops.get(op, signature) != signature:
+                    raise ValueError('这个操作编号已用于其他内容。')
+                result = memory.save_public_draft(self.server.data_dir.parent, fields.get('text'),
+                                                  confirmed=fields.get('confirmed'), op_id=op)
+                self.server.public_ops[op] = signature
+            else:
+                result = _post(path, self.server.data_dir, self.server.project_dir, fields)
             if result is not None and path not in ('/api/gate', '/api/gate/check'):
                 self.server.desk_cache = self.server.window_cache = self.server.prepared_stamp = None
         if result is None:
@@ -367,7 +401,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(403, str(exc))
         except (TypeError, ValueError, OverflowError, RecursionError) as exc:
             message = str(exc)
-            if message not in ('这个操作编号已用于其他内容。', '没有找到这件事，请刷新后再试。', '来信来源已排除或无法核实，已暂隐。'):
+            form_error = (self.path.partition('?')[0] in (*_REPORT_POSTS, *_ISOLATED) and
+                          re.fullmatch(r'[\u4e00-\u9fff，、。 0-9]{1,60}。', message))
+            if not form_error and message not in ('这个操作编号已用于其他内容。', '没有找到这件事，请刷新后再试。', '来信来源已排除或无法核实，已暂隐。'):
                 message = '请检查提交的内容、日期和本地记录格式。'
             self._error(400, message)
         except OSError:
@@ -381,9 +417,10 @@ def create_server(data_dir, port=0, project_dir=None):
         raise ValueError('端口要填 0 到 65535 之间的整数。')
     server = _Server(('127.0.0.1', port), _Handler)
     server.token = secrets.token_hex(32)
-    server.data_dir = Path(data_dir).resolve()
+    server.data_dir = Path(data_dir).absolute()
+    server.public_ops = {}
     with _lock_guard:
-        server.data_lock = _locks.setdefault(server.data_dir, threading.RLock())
+        server.data_lock = _locks.setdefault(server.data_dir.resolve(), threading.RLock())
     server.project_dir = Path(project_dir).resolve() if project_dir else None
     server.desk_paths = [server.data_dir / name for name in _DESK_FILES]
     if server.project_dir and not common.is_inside_skill_dir(server.project_dir):
