@@ -19,7 +19,11 @@ const stories = () => reviewData.chronicle.stories;
 const story = () => stories().find((s) => s.story_id === storyId) || stories()[0];
 const shifts = () => reviewData.chronicle.viewpoint_shifts;
 const ideas = () => reviewData.chronicle.shelved_ideas;
-const mailItem = () => reviewData.letters.find((l) => l.letter_id === letterId) || reviewData.letters[0];
+const mailItem = () => {
+  const letters = reviewData.letters;
+  const selected = live ? letters.find((l) => l[runtime.letterKey] === letterId) : letters[letterId];
+  return selected || letters[0];
+};
 const empty = (text) => `<p class="empty">${esc(text)}</p>`;
 const date = (s) => s.slice(5).replace('-', '.');
 function illustration(title) {
@@ -36,6 +40,7 @@ function illustration(title) {
 async function openChapter(i, focus = false) {
   stop();
   chapter = i;
+  if (i !== 5) $('#mirror').classList.remove('focused');
   const key = i < 4 ? 'chronicle' : i === 4 ? 'perspectives' : 'letters';
   const n = ++request;
   document.title = chapters[i] + ' · 言镜';
@@ -47,11 +52,20 @@ async function openChapter(i, focus = false) {
   if (focus) $('#chapter' + i).focus();
   const panel = $('#mirror [role=tabpanel]');
   try {
-    if (!reviewData[key]) {
+    if (!reviewData[key] || (live && key === 'letters')) {
       panel.textContent = '正在整理…';
       const data = live ? await api(key) : DESK_DATA[key];
       if (n !== request || !mirror) return;
       reviewData[key] = live && key === 'letters' ? data.letters : data;
+      if (key === 'letters') {
+        reviewData.coverage = (live ? data : DESK_DATA).letter_coverage;
+        if (live) {
+          coverRequest++;
+          view.letter_count = data.letters.length;
+          view.mailCover = data.letters[0];
+          drawNote();
+        }
+      }
     }
     paintReview();
   } catch (e) {
@@ -332,48 +346,169 @@ function playChat() {
   }, 1250);
   paintReview();
 }
+const letterText = (text) => displayText(text).replace(/\r\n?/g, '\n');
+function letterBody(letter) {
+  const body = letterText(letter.body);
+  // 同一句可能在信里出现多次。先找出所有位置，再按正文顺序分配出处。
+  const sources = new Map();
+  letter.anchors.forEach((anchor, i) => {
+    const text = letterText(anchor.quote).trim();
+    if (!text) return;
+    if (!sources.has(text)) sources.set(text, { indices: [], used: 0 });
+    sources.get(text).indices.push(i);
+  });
+  const ranges = [];
+  for (const m of body.matchAll(/「([^「」]*)」/g)) {
+    const text = m[1].trim(), source = sources.get(text);
+    if (!source) continue;
+    const start = m.index + 1 + m[1].length - m[1].trimStart().length;
+    // 仅一条出处时允许重复引用。多条按出现次序使用，不把多出来的引文绕回第一条。
+    const index = source.indices.length === 1 ? source.indices[0] : source.indices[source.used];
+    source.used++;
+    if (!letter.anchors[index]?.resolved) continue;
+    ranges.push({ start, end: start + text.length, index });
+  }
+  // 每条眉批跟随首次引用它的段落。跨段的同一句话仍指向同一张原话卡。
+  const cited = new Set();
+  let notes = '';
+  function link(text, i) {
+    const a = letter.anchors[i];
+    if (!cited.has(i)) {
+      cited.add(i);
+      const chars = Array.from(plain(a.quote).replace(/\s+/g, ' '));
+      const excerpt = chars.slice(0, 14).join('') + (chars.length > 14 ? '…' : '');
+      const label = [sourceDay(a, true), a.tool].filter(Boolean).map(print).join(' · ');
+      notes += `<span role="button" tabindex="0" class="marginAnchor" data-act="anchor" data-i="${i}" aria-haspopup="dialog"><time>${label}</time><span>「${esc(excerpt)}」</span></span>`;
+    }
+    return `<span role="button" tabindex="0" class="anchor" data-act="anchor" data-i="${i}" aria-haspopup="dialog" aria-description="${sourceLine(a)}" data-source="${sourceLine(a, true)}">${esc(text)}</span>`;
+  }
+  function passage(content, cls = '') {
+    const margin = notes ? `<aside class="timeMargin" aria-label="时光眉批">${notes}</aside>` : '';
+    notes = '';
+    return `<div class="passage ${cls}"><p>${content}</p>${margin}</div>`;
+  }
+  let html = '', from = 0, next = 0;
+  for (const gap of body.matchAll(/\n(?:[^\S\n]*\n)+|$/g)) {
+    const to = gap.index;
+    let at = from, paragraph = '';
+    while (next < ranges.length && ranges[next].start < to) {
+      const { start, end, index } = ranges[next];
+      paragraph += esc(body.slice(at, start)) + link(body.slice(Math.max(start, at), Math.min(end, to)), index);
+      at = Math.min(end, to);
+      if (end > to) break;
+      next++;
+    }
+    if (to > from) html += passage(paragraph + esc(body.slice(at, to)));
+    from = to + gap[0].length;
+  }
+  for (const [text, source] of sources) {
+    const i = source.indices.find((index) => letter.anchors[index].resolved);
+    if (!source.used && i !== undefined) {
+      html += passage(`另附原话　「${link(text, i)}」`, 'extraQuote');
+    }
+  }
+  if (letter.anchors.some((anchor) => !anchor.resolved)) {
+    html += '<p class="small">有些原话暂时找不到出处。</p>';
+  }
+  return { html, hasNotes: cited.size > 0 };
+}
+function archiveLine(info = {}) {
+  const line = [];
+  if (info.start && info.end) {
+    const months = [...new Set([info.start.slice(0, 7), info.end.slice(0, 7)])];
+    line.push('本地记录 ' + months.map(m => esc(m.replace('-', '.'))).join('—'));
+  }
+  if (info.source_count) line.push(`${info.source_count} 个工具`);
+  if (info.documents) line.push(`网页补充文档 ${info.documents} 份`);
+  if (info.missing_months) line.push(`${info.missing_months} 个月无记录`);
+  if (info.estimated_dates) line.push(`${info.estimated_dates} 条日期为估算`);
+  return line.map(s => `<span>${s}</span>`).join('');
+}
+// 支持页边距盒时由浏览器逐页排页脚。连续预览和旧浏览器保留信尾文字。
+if ('CSSMarginRule' in window) {
+  window.addEventListener('beforeprint', () => document.body.classList.add('paged'));
+  window.addEventListener('afterprint', () => document.body.classList.remove('paged'));
+}
 function mail() {
   const l = mailItem();
-  const header = `<div class="strip"><b class="blue">只在你点名写阶段来信、读完点头收藏后才收进这里 · 绝不写入公开名片</b>${choices(
-    reviewData.letters.map((o) => o.title),
-    reviewData.letters.indexOf(l),
-    'letter',
-  )}</div>`;
-  if (!l) return header + empty(report
-    ? '还没有收藏的阶段来信。平时不会自动生成——想看时，在对话里直接说「给我写封阶段来信」，读完觉得值得留再让它收进这里；眼下想先看看最近的自己，可以先翻翻上面的「画像与短笺」。'
-    : '还没有收藏的阶段来信。平时不会自动生成——想看时，在对话里直接说「给我写封阶段来信」，读完觉得值得留再让它收进这里。');
-  // 在原文上定位，再分别转义各段；不对生成的标签做二次替换。
-  let body = '',
-    rest = l.body,
-    extra = '';
-  l.anchors.forEach((a, i) => {
-    const at = rest.indexOf(a.quote),
-      anchor = a.resolved ? btn(esc(a.quote), 'anchor', i, 'anchor') : esc(a.quote);
-    if (at < 0) {
-      extra += `<p>${anchor}</p>`;
-      return;
-    }
-    body += esc(rest.slice(0, at)) + anchor;
-    rest = rest.slice(at + a.quote.length);
-  });
-  return (
-    header +
-    `<article class="post"><div class="bar"><h1 class="hero">${esc(l.title)}</h1><div class="postmark">${esc(l.date.slice(0, 4))}<br>${esc(date(l.date))}</div></div><div class="pen"><p>${body + esc(rest)}</p>${extra}${l.rebuttals.map((r) => `<p class="crossed">${esc(r.quote)}</p><p class="reply">我的看法：${esc(r.note)}</p>`).join('')}</div><div class="bar">${writable('对这句判断记下我的看法', 'reply') + writable('移出信箱', 'trash', '', 'quiet')}</div></article>`
-  );
+  const guide = `<details class="mailGuide" ${l ? '' : 'open'}><summary>如何写信与收藏</summary>
+    <p>平时不会自动生成来信。想读时，在对话里说「给我写一封年度长信」或「给我写封阶段来信」。读完你点头收藏，信才会收进这里，绝不写入公开名片。</p></details>`;
+  if (!l) {
+    $('#mirror').classList.remove('focused');
+    return `<section class="emptyMail"><h1>信箱里还没有收藏的信</h1>${guide}</section>`;
+  }
+  const focused = $('#mirror').classList.contains('focused');
+  const menu = reviewData.letters.length > 1 ? `<details class="mailList"><summary>其他来信（${reviewData.letters.length - 1}）</summary>${choices(
+    reviewData.letters.map((o) => plain(o.title)), reviewData.letters.indexOf(l), 'letter',
+  )}</details>` : '';
+  const replies = l.rebuttals.map((r) => `<aside class="annotation"><p>${print(r.quote)}</p><div class="reply"><h2>我的看法</h2>${print(r.note)}</div></aside>`).join('');
+  const controls = live ? `<div class="bar">${btn('对这句判断记下我的看法', 'reply') + btn('移出信箱', 'trash', '', 'quiet')}</div>` : '';
+  const { html, hasNotes } = letterBody(l);
+  const written = esc(l.date.replaceAll('-', '.'));
+  const archive = archiveLine(reviewData.coverage);
+  const title = l.kind === 'annual' ? '年度来信' : '阶段来信';
+  document.title = title + ' · 言镜';
+  return `<div class="mailBar">${guide}<div>
+      ${btn(focused ? '显示全部标签' : '专注读信', 'focusMail', '', 'focusMail', `aria-pressed="${focused}"`)}
+      ${btn('打印 / 存为 PDF', 'printMail', '', 'printMail')}
+    </div></div>${menu}
+    <article class="post ${hasNotes ? 'withNotes' : ''}">
+      <div class="letterHead"><b>言镜 · WORDMIRROR</b><div><time>${written}</time> · ${title}<div>${archive}</div></div></div>
+      <div class="rules"></div>
+      <div class="archiveLine"><strong class="mailTitle">${title}</strong><time>${written}</time>${archive}</div>
+      <h1 tabindex="-1">${print(l.title)}</h1><div class="pen">${html}</div>
+      <div class="endMatter"><time class="signed">${written}</time>${replies}${controls}</div>
+      <footer class="bookFoot"><span>私人珍藏 · 本机生成</span>${hasNotes ? '<span>全部蓝线原话均可在本机言镜核对前后文</span>' : ''}</footer>
+    </article>`;
 }
+// 复用工作台的浮签，按当前行的位置避开屏幕两侧和第一行文字。
+function showSource(event) {
+  const origin = event.target.closest('.post [data-act=anchor]');
+  if (!origin || event.pointerType === 'touch') return;
+  const matches = origin.closest('.post').querySelectorAll(`[data-act=anchor][data-i="${origin.dataset.i}"]`);
+  for (const match of matches) match.classList.add('lit');
+  const a = origin.closest('.anchor[data-source]');
+  if (!a?.dataset.source) return;
+  const tip = $('#tip');
+  const rects = [...a.getClientRects()];
+  const line = rects.find((r) => event.clientY >= r.top && event.clientY <= r.bottom) || rects[0];
+  if (!line) return;
+  tip.classList.add('sourceTip');
+  tip.textContent = a.dataset.source;
+  tip.hidden = false;
+  tip.style.left = Math.max(6, Math.min(innerWidth - tip.offsetWidth - 8, line.left)) + 'px';
+  tip.style.top = (line.top > tip.offsetHeight + 10 ? line.top - tip.offsetHeight - 5 : line.bottom + 5) + 'px';
+}
+function hideSource() {
+  for (const match of $$('.post .lit')) match.classList.remove('lit');
+  const tip = $('#tip.sourceTip');
+  if (!tip) return;
+  tip.hidden = true;
+  tip.classList.remove('sourceTip');
+}
+for (const name of ['pointerover', 'focusin']) document.addEventListener(name, showSource);
+for (const name of ['pointerout', 'focusout', 'scroll', 'click']) document.addEventListener(name, hideSource);
 function reply() {
-  const sentences = mailItem()
-    .body.split(/(?<=[。！？])|\n/)
+  const sentences = letterText(mailItem().body)
+    .replace(/([。！？]+[」”’）]*)/g, '$1\n')
+    .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
-  modal(
+  const dialog = modal(
     '写下我的看法',
-    `<label for="claim">选择一句判断</label><select id="claim">${sentences.map((s) => `<option>${esc(s)}</option>`).join('')}</select><label for="response">写下你对这句判断的看法</label><textarea id="response" rows="4" maxlength="400" required autofocus></textarea>${btn('划线并保存', 'respond', '', 'primary')}`,
+    `<label for="claim">选择一句判断</label><select id="claim">${sentences.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select><output for="claim" class="claimText"></output><label for="response">写下你对这句判断的看法</label><textarea id="response" rows="4" maxlength="400" required autofocus></textarea>${btn('划线并保存', 'respond', '', 'primary')}`,
   );
+  const claim = dialog.querySelector('#claim');
+  const preview = () => { dialog.querySelector('output').textContent = claim.value; };
+  claim.addEventListener('change', preview);
+  preview();
 }
 function letterAction(action, id, fields = {}) {
   return save(async () => {
-    await post('letters', { action, letter_id: id, ...fields });
+    const { letter_count } = await post('letters', { action, [runtime.letterKey]: id, ...fields });
+    view.letter_count = letter_count;
+    delete view.mailCover;
+    if (!mirror || chapter !== 5) drawNote();
     closeAll();
     delete reviewData.letters;
     letterId = id;
@@ -438,9 +573,17 @@ const reviewActions = {
     paintReview();
   },
   share,
+  focusMail: (_, button) => {
+    const on = $('#mirror').classList.toggle('focused');
+    button.textContent = on ? '显示全部标签' : '专注读信';
+    button.setAttribute('aria-pressed', String(on));
+    window.scrollTo(0, 0);
+  },
+  printMail: () => window.print(),
   letter: (i) => {
-    letterId = reviewData.letters[i].letter_id;
+    letterId = live ? reviewData.letters[i][runtime.letterKey] : i;
     paintReview();
+    $('.post h1').focus({ preventScroll: true });
   },
   anchor: (i) => {
     const a = mailItem().anchors[i];
@@ -449,7 +592,7 @@ const reviewActions = {
   reply,
   respond: () => {
     const note = val('response');
-    if (note) return letterAction('rebut', mailItem().letter_id, { quote: val('claim'), note });
+    if (note) return letterAction('rebut', mailItem()[runtime.letterKey], { quote: val('claim'), note });
   },
-  trash: () => letterAction('remove', mailItem().letter_id),
+  trash: () => letterAction('remove', mailItem()[runtime.letterKey]),
 };

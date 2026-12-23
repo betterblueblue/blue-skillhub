@@ -221,9 +221,8 @@ _CODE = re.compile(r'\s*(?:return\b.*|[a-zA-Z_]\w*(?:\.\w+)*\s*\(.*\)\s*;?)\s*')
 
 
 def _shipped(msg):
-    # “没投稿，但已经上线”只算后半句。普通逗号不能把计划或否定和后面的宾语分开。
-    return any(_SHIP.search(part) and not _NOT_RESULT.search(part)
-               for part in re.split(r'[。；;！!\n]|(?:但(?:是)?|不过|然而)(?=已经|已|今天|我)', msg))
+    # 与行动复盘、来龙去脉共用同一套第三方主语、转折短语和完成判断。
+    return common.is_shipped_action(msg)
 
 
 def _messages(data_dir, start, end, policy):

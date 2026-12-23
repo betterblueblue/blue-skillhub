@@ -76,11 +76,18 @@ def _corpus(data_dir, policy, replies=False, *, context=False):
             continue
         seen.add(r['msg_id'])
         row = {k: str(r.get(k) or '') for k in _FIELDS}
+        local_day = common.effective_local_date(r)
+        if local_day:
+            row['date'] = local_day
         row.update(role='assistant' if replies else 'user', seq=r.get('seq'),
                    agent=row['agent'] or str(r.get('source') or ''), proj=row['proj'] or str(r.get('project') or ''),
                    sid=row['sid'] or str(r.get('session_id') or ''))
         if context or getattr(policy, 'keep_order', False):
-            row.update(ts=r.get('ts'), msg_fp=r.get('msg_fp'))
+            row.update(ts=r.get('ts'), msg_fp=r.get('msg_fp'),
+                       date_confidence=str(r.get('date_confidence') or ''))
+            for key in ('source_file', 'source_name', 'turn_seq'):
+                if key in r:
+                    row[key] = r.get(key)
         yield row
 
 
@@ -124,8 +131,94 @@ def context_sessions(data_dir, policy, sid='', agent='', msg_id=''):
             msg_id = ''
     for rows in sessions.values():
         for row in rows:
-            del row['ts'], row['msg_fp']
+            row.pop('msg_fp', None)
     return sessions, msg_id
+
+
+def _turn_seq_value(row):
+    value = row.get('turn_seq')
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r'-?\d+', value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _ts_epoch(row):
+    return common.precise_timestamp(row)
+
+
+def _row_file_id(row):
+    return str(row.get('source_file') or row.get('source_name') or '')
+
+
+def order_session_rows(rows):
+    """按单文件 turn_seq / 精确 ts 排序；跨文件或同一时刻无法唯一判定时标记不确定。
+
+    返回 (排序后的行, 模式, 是否不确定)。模式为 turn_seq / ts / ts_uncertain / seq / raw。
+    """
+    rows = list(rows)
+    if not rows:
+        return [], 'raw', False
+    all_seq = all(re.fullmatch(r'[0-9]{1,18}', str(row.get('seq'))) for row in rows)
+    turn_nums = [_turn_seq_value(row) for row in rows]
+    epochs = [_ts_epoch(row) for row in rows]
+    file_ids = [_row_file_id(row) for row in rows]
+    known_files = {value for value in file_ids if value}
+    mixed_unknown = bool(known_files) and any(not value for value in file_ids)
+    cross_file = len(known_files) > 1 or mixed_unknown
+
+    def role_rank(row):
+        return 0 if row.get('role') == 'user' else 1
+
+    def seq_value(idx, row):
+        return int(str(row.get('seq'))) if all_seq else idx
+
+    if not cross_file:
+        if all(value is not None for value in turn_nums):
+            ordered = [row for _, row in sorted(enumerate(rows), key=lambda item: (
+                turn_nums[item[0]], role_rank(item[1]), seq_value(item[0], item[1])))]
+            return ordered, 'turn_seq', False
+        if all(value is not None for value in epochs):
+            tie = len(set(epochs)) < len(epochs)
+            ordered = [row for _, row in sorted(enumerate(rows), key=lambda item: (
+                epochs[item[0]], seq_value(item[0], item[1]), role_rank(item[1])))]
+            return ordered, 'ts_uncertain' if tie else 'ts', tie
+        if all_seq:
+            ordered = sorted(rows, key=lambda row: (int(str(row.get('seq'))), role_rank(row)))
+            return ordered, 'seq', True
+        pairs = zip_longest([row for row in rows if row.get('role') == 'user'],
+                            [row for row in rows if row.get('role') == 'assistant'])
+        ordered = [row for pair in pairs for row in pair if row]
+        return ordered, 'raw', True
+
+    # 跨文件会话不能把不同文件的 turn_seq 拼成全局顺序：优先用精确本地时间（UTC epoch）。
+    sort_ts = [epoch if epoch is not None else common.sortable_timestamp(row)
+               for row, epoch in zip(rows, epochs)]
+    uncertain = any(value is None for value in epochs)
+    by_epoch = {}
+    for idx, epoch in enumerate(epochs):
+        if epoch is not None:
+            by_epoch.setdefault(epoch, []).append(idx)
+    for indices in by_epoch.values():
+        if len(indices) <= 1:
+            continue
+        files_in_group = {file_ids[i] for i in indices}
+        same_file = len(files_in_group) == 1 and bool(next(iter(files_in_group)))
+        all_turn = all(turn_nums[i] is not None for i in indices)
+        if not (same_file and all_turn):
+            uncertain = True
+
+    def cross_key(item):
+        idx, row = item
+        turn = turn_nums[idx]
+        tie_turn = turn if turn is not None else seq_value(idx, row)
+        return (sort_ts[idx], tie_turn, role_rank(row), seq_value(idx, row), file_ids[idx], idx)
+
+    ordered = [row for _, row in sorted(enumerate(rows), key=cross_key)]
+    return ordered, 'ts_uncertain' if uncertain else 'ts', uncertain
 
 
 def fetch_context(data_dir, sid='', date='', agent='', msg_id='', around=10, *, warnings=None):
@@ -142,23 +235,28 @@ def fetch_context(data_dir, sid='', date='', agent='', msg_id='', around=10, *, 
         return []
     result = []
     for rows in sessions.values():
-        ordered = all(re.fullmatch(r'[0-9]{1,18}', str(r['seq'])) for r in rows)
-        if ordered:
-            rows.sort(key=lambda r: int(r['seq']))
-        else:
-            pairs = zip_longest([r for r in rows if r['role'] == 'user'],
-                                [r for r in rows if r['role'] == 'assistant'])
-            rows = [r for pair in pairs for r in pair if r]
+        rows, mode, uncertain = order_session_rows(rows)
         index = next((i for i, r in enumerate(rows) if (r['msg_id'] == hit if hit else
                       not date or r['date'] == date)), None)
         if index is None:
             continue
         rows[index]['highlight'] = True
-        if not ordered:
-            rows[index]['note'] = '旧记录缺少顺序号，AI 回复与原话不一定一一对应。'
+        if uncertain:
+            if mode == 'raw':
+                rows[index]['note'] = '旧记录缺少顺序号，AI 回复与原话不一定一一对应。'
+            elif mode == 'ts_uncertain':
+                rows[index]['note'] = '多文件或同一时刻的记录无法唯一确定先后，相邻问答对应关系仅供参考。'
+            for row in rows:
+                row['order_uncertain'] = True
         result.extend(rows[max(0, index - width):index + width + 1])
         if msg_id:
             break
+    for row in result:
+        confidence = str(row.get('date_confidence') or '')
+        estimated = bool(confidence) and confidence != 'exact'
+        day = row.get('date') or ''
+        row.setdefault('date_confidence', confidence)
+        row['date_label'] = ('约 ' + day) if estimated and day else day
     return policy.clean(result)
 
 
@@ -297,15 +395,8 @@ _NOT_OWN_RESULT = re.compile(
 _CODE_RESULT = re.compile(
     r'[`{}=]|\b(?:INFO|WARN(?:ING)?|DEBUG|ERROR|TRACE|SUCCESS|LOG)\b|日志[：:]|'
     r'^\s*(?:#|//|\$|>|\d{2}:\d{2}:\d{2}|return\b|echo\b)|[A-Za-z_]\w*\s*\(', re.I | re.M)
-_DONE = re.compile(r'已|了|完成|成功|通过|考完|投了|投递出去|拿到|收到|出来|成交|付费|\d+\s*分')
-
-
 def _shipped(msg):
-    # 整道题、整段日志和转述都不拆开，避免把下一行的答案当成本人的进展。
-    if _EXERCISE.search(msg) or _NOT_OWN_RESULT.search(msg) or _CODE_RESULT.search(msg):
-        return False
-    return any(_DONE.search(part) and actions._shipped(part)
-               for part in re.split(r'[。；;！!\n]|(?:但(?:是)?|不过|然而)(?=已经|已|今天|我)', msg))
+    return common.is_shipped_action(msg)
 
 
 def _action_quote(rows, policy):
@@ -548,7 +639,11 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, r
         edit = rules['summary_edits'].get(item, {})
         title = policy.clean(edit.get('title', title))
         summary = edit.get('summary', summary)
+        confirmed = bool(key in priority or group.get('line') or group.get('facts'))
+        evidence_level = 'confirmed' if confirmed else 'clue'
+        evidence_label = '已确认成果' if confirmed else '正则待核实线索'
         objects.append(dict(id=item, related_themes=sorted(group['related']), kind='shipped' if done else 'unshipped', icon=icon,
+                            evidence_level=evidence_level, evidence_label=evidence_label,
                             title=title, badge_text=title[:7],
                             stamp_text=stamp if len(stamp) <= 4 else '多次',
                             date_label=latest, last_date=latest, summary=summary,
@@ -565,11 +660,21 @@ def _objects(rows, catalog, assigned, bets, lines, policy, start, end, period, r
     slots = max(2, 6 - len(shipped)) if priority else 2
     visible = max(4, sum(o['id'] in report.stories for o in shipped))
     overflow = shipped[visible:] + waiting[slots:]
+    confirmed_ids = [o['id'] for o in objects if o['evidence_level'] == 'confirmed']
+    clue_ids = [o['id'] for o in objects if o['evidence_level'] == 'clue']
     result = dict(prep_items=list(preparations.values()), shipped_objects=shipped[:visible], unshipped_objects=waiting[:slots],
-                  overflow_objects=overflow[:24], overflow_total=len(overflow), compare_default=_compare(objects))
+                  overflow_objects=overflow[:24], overflow_total=len(overflow), compare_default=_compare(objects),
+                  result_evidence=dict(
+                      confirmed_objects=confirmed_ids, clue_objects=clue_ids,
+                      confirmed_count=len(confirmed_ids), clue_count=len(clue_ids),
+                      note='“已确认成果”来自报告主线、里程碑或人工补记；“正则待核实线索”只是从原话关键词匹配出的完成线索，写进信或结论前须回看原话核实。'))
     counts = dict(prep=sum(o['prep_count'] for o in objects), shipped=sum(o['shipped_count'] for o in objects),
                   progress=sum(o['progress_count'] for o in objects),
-                  advanced=sum(bool(o['shipped_count'] or o['progress_count']) for o in objects))
+                  advanced=sum(bool(o['shipped_count'] or o['progress_count']) for o in objects),
+                  confirmed_results=sum(o['shipped_count'] for o in objects
+                                        if o['kind'] == 'shipped' and o['evidence_level'] == 'confirmed'),
+                  clue_results=sum(o['shipped_count'] for o in objects
+                                   if o['kind'] == 'shipped' and o['evidence_level'] == 'clue'))
     return result, len(shipped), len(waiting), counts
 
 
@@ -682,7 +787,9 @@ def _prepare(data_dir, policy, cutoff, extended):
     import _chronicle as chronicle
     import render
     policy.keep_order = extended
-    rows = sorted((r for r in _corpus(data_dir, policy) if r['date'] <= cutoff), key=chronicle.order)
+    rows = sorted((r for r in _corpus(data_dir, policy) if r['date'] <= cutoff),
+                  key=lambda row: (common.effective_local_date(row), common.sortable_timestamp(row),
+                                   int(str(row.get('seq'))) if str(row.get('seq')).isdecimal() else 0))
     aliases = common.load_msg_id_aliases(data_dir.parent)
     catalog, links = theme_inputs(data_dir, aliases)
     rules = chronicle.load_overrides(data_dir)
@@ -709,6 +816,8 @@ def _prepare(data_dir, policy, cutoff, extended):
             kind = {'完成': 'ship', '推进': 'progress'}.get(chronicle._stage(msg), kind)
         elif _shipped(msg):
             kind = 'ship'
+        if kind in ('ship', 'progress') and common.third_party_result(msg):
+            kind = 'other'
         clues.append(dict(row, kind=kind))
     assigned = _assign(clues, catalog, links)
     groups, titles = {}, {}
@@ -825,6 +934,9 @@ def build_desk_payload(data_dir, range_id='30d', project_dir=None, include_offli
                     headline=dict(total_actions=prep + advances, prep_count=prep, shipped_action_count=counts['shipped'],
                                   progress_action_count=counts['progress'],
                                   shipped_count=results, result_count=results, in_progress_count=waiting,
+                                  confirmed_result_count=counts['confirmed_results'],
+                                  clue_result_count=counts['clue_results'],
+                                  evidence_note='已确认成果来自报告主线/里程碑/人工补记；正则待核实线索仅由关键词匹配，须核实原话。',
                                   before_prefix=f'{period}，共记下', before_suffix='次准备与推进。',
                                   after_prefix=f'{period}，真正做出结果的有', after_suffix='件。',
                                   peel_button=f'去掉 {prep} 次准备' if prep else '只看结果',

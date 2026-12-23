@@ -8,6 +8,7 @@
   --gold: #e8921a;
   --line: #9daac6;
   --grey: #495977;
+  --mono: Consolas, 'SFMono-Regular', monospace;
   --pen: 'Kaiti SC', 'STKaiti', 'KaiTi', serif;
   --sans: 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   /* 两张无缝小版：长纤维留在纸上，细孔只咬掉一部分墨色。 */
@@ -2377,47 +2378,6 @@ main {
 .speech .link {
   font-size: 14px;
 }
-.post {
-  max-width: 800px;
-  margin: 24px auto 0;
-  position: relative;
-}
-.post .pen {
-  font: 22px/1.82 var(--pen);
-  color: var(--ink);
-  background: repeating-linear-gradient(transparent 0 39px, #8495b64a 39px 40px);
-}
-.post p {
-  margin: 0 0 20px;
-}
-.post .pen button {
-  display: inline;
-  color: var(--blue);
-  text-align: left;
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-.post .hero {
-  font-size: 36px;
-}
-.postmark {
-  transform: rotate(8deg);
-  border: 4px double #b36100;
-  border-radius: 50%;
-  font: bold 18px/1.3 Arial;
-  color: #884400;
-  padding: 14px 8px;
-  text-align: center;
-  mask-image: var(--pores);
-}
-.post .bar {
-  margin: 0 0 18px;
-}
-.reply {
-  border-left: 4px solid var(--gold);
-  padding-left: 15px;
-  color: var(--blue);
-}
 .dialogTitle {
   margin-bottom: 18px;
 }
@@ -2849,8 +2809,7 @@ dialog textarea {
     margin-top: 7px;
     font-size: 16px;
   }
-  .hero,
-  .post .hero {
+  .hero {
     font-size: 26px;
   }
   .event {
@@ -2963,17 +2922,9 @@ dialog textarea {
   .who {
     gap: 5px;
   }
-  .post .pen {
-    font: 19px/1.8 var(--pen);
-    background-size: auto 34.2px;
-    background-image: repeating-linear-gradient(transparent 0 33px, #8495b64a 33px 34.2px);
-  }
   .post .bar {
     gap: 6px;
-  }
-  .postmark {
-    padding: 6px;
-    font-size: 14px;
+    flex-wrap: wrap;
   }
   .dialogTitle h1 {
     font-size: 21px;
@@ -3065,18 +3016,6 @@ body {
 .center .primary {
   margin: auto;
 }
-.post .pen {
-  background: none;
-}
-.post .pen p {
-  background: repeating-linear-gradient(transparent 0 1.77em, #8495b64a 1.77em 1.82em);
-  line-height: 1.82;
-}
-.post .pen button {
-  display: inline;
-  padding: 0;
-  text-align: left;
-}
 .dialogTitle h1 {
   mask-image: none;
   -webkit-text-stroke: 0;
@@ -3095,10 +3034,6 @@ body {
   }
   .chron aside h1 {
     text-align: left;
-  }
-  .post .pen button {
-    display: inline;
-    min-height: 0;
   }
 }
 #toast {
@@ -3733,5 +3668,252 @@ body {
   .pencil,
   .amend .actions button {
     min-height: 44px;
+  }
+}
+
+/* 行动页沿用母版的纸张与插画。两条入口各占一行，避开装订夹。 */
+.letterStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-inline: 4.7cqw;
+  padding: 16px 0 5px;
+  gap: 12px;
+  font-size: 15px;
+  color: var(--grey);
+  letter-spacing: .035em;
+}
+#letterPreview {
+  border-left: 2px solid var(--blue);
+  padding-left: 11px;
+  line-height: 1.36;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60cqw;
+}
+#letterPreview strong, .readLetters { color: var(--blue); }
+.readLetters { flex: none; min-height: 32px; font: 600 14px/1.5 var(--sans); letter-spacing: .04em; }
+.letterStrip:not([hidden]) + .noteStrip { padding-top: 0; }
+#pendingRange, .claimText { display: block; color: var(--grey); font-size: 14px; overflow-wrap: anywhere; }
+#pendingRange:empty { display: none; }
+@media (min-width: 761px) {
+  .readonly { margin-top: -26px; padding-bottom: 13px; }
+  body:has(#work:not([hidden]) .letterStrip:not([hidden])) header { height: 104px; }
+  .letterStrip:not([hidden]) ~ .meta { min-height: clamp(98px, 12vh, 128px); padding-block: 0 1.4cqw; }
+  .letterStrip:not([hidden]) ~ .tools { padding-block: 10px 22px; }
+  .letterStrip:not([hidden]) ~ .footer { padding-block: 20px 15px; min-height: 125px; }
+  .letterStrip:not([hidden]) + .noteStrip:not([hidden]) ~ .meta { min-height: 95px; }
+}
+
+/* 信纸共享工作台的棉纸纤维。每个段落和自己的眉批同排。 */
+#mirror:has(.post) { --letter-size: clamp(1.25rem, 1.9cqw, 1.375rem); padding-top: 3.8cqw; }
+.mailBar, .mailBar > div { display: flex; justify-content: space-between; gap: 24px; align-items: baseline; }
+.mailBar, .mailList, .post, .emptyMail { max-width: calc(35 * var(--letter-size, 22px)); margin-inline: auto; }
+.mailBar, .mailList { padding-block: 10px 15px; color: var(--grey); font-size: 14px; }
+.mailBar button, .mailBar summary, .mailList summary {
+  white-space: nowrap;
+  cursor: pointer;
+  min-height: 36px;
+  padding: 0;
+  font: 500 1em/36px var(--sans);
+  color: inherit;
+  width: fit-content;
+}
+.mailBar button:is(:hover, [aria-pressed=true]), .mailBar summary:hover, .mailList summary:hover { color: var(--blue); }
+.mailGuide p { max-width: 38em; padding-bottom: 8px; line-height: 1.9; }
+.mailList { padding-top: 0; }
+.mailList .actions { max-height: 10rem; overflow: auto; padding: 5px; }
+.emptyMail h1 { margin-block: 1em; font-size: clamp(22px, 3cqw, 34px); }
+.post { font-size: var(--letter-size); color: var(--ink); overflow-wrap: anywhere; }
+.rules, .quoteDrawer::before {
+  display: block;
+  height: 6px;
+  border-top: 2px solid var(--blue);
+  border-bottom: 1px solid var(--gold);
+}
+.archiveLine { margin: 23px 0 12px; font: 14px/1.6 var(--mono); letter-spacing: .035em; color: var(--grey); }
+.archiveLine strong { color: var(--blue); letter-spacing: .17em; }
+.archiveLine > *, .letterHead span { display: inline-block; }
+.archiveLine > * + *::before, .letterHead span + span::before { content: '·'; margin-inline: .55em; }
+.post h1 {
+  margin-bottom: 27px;
+  font-size: clamp(2rem, 3.86cqw, 2.875rem);
+  line-height: 1.36;
+  letter-spacing: .01em;
+  white-space: normal;
+  text-wrap: balance;
+  color: var(--desk);
+  text-shadow: .7px .4px #1440db1f;
+  -webkit-text-stroke: .014em;
+  outline: none;
+}
+.post .pen { font: 1em/1.92 var(--pen); color: var(--ink); white-space: normal; }
+.passage + .passage { padding-top: 1em; }
+.passage p { min-width: 0; max-width: 35em; text-align: justify; text-wrap: pretty; line-break: strict; }
+.post [role=button] { cursor: pointer; outline-offset: 3px; }
+.anchor { color: var(--blue); text-decoration: underline 1px; text-underline-offset: .25em; text-decoration-skip-ink: none; }
+#tip.sourceTip { width: fit-content; max-width: 90vw; padding: 6px 12px; font: 13px/1.5 var(--mono); }
+.anchor.lit { background: #1440db0e; text-decoration-thickness: 1.5px; }
+.timeMargin, .letterHead, .bookFoot { display: none; }
+.marginAnchor { display: block; color: #5e6d89; text-align: left; break-inside: avoid; }
+.marginAnchor + .marginAnchor { margin-top: 12px; }
+.marginAnchor.lit { color: var(--blue); }
+.marginAnchor time { display: block; font: 600 13px/1.6 var(--mono); letter-spacing: .02em; text-wrap: balance; }
+.marginAnchor span { display: block; margin-top: 5px; font: 16px/1.62 var(--pen); text-indent: -.5em; text-wrap: balance; }
+@media screen and (min-width: 1100px) {
+  #mirror:has(.withNotes) :is(.mailBar, .mailList, .post) { max-width: calc(45 * var(--letter-size)); }
+  .withNotes .passage { display: grid; grid-template-columns: minmax(0, 35em) minmax(7.5em, 1fr); gap: 2.5em; }
+  .timeMargin { display: block; padding-top: .6em; }
+}
+.endMatter { max-width: 35em; }
+.signed { display: block; margin: 24px 0 30px; text-align: right; color: var(--grey); font: 16px/1.7 var(--mono); letter-spacing: .12em; }
+.annotation { margin-bottom: 22px; padding-top: 21px; border-top: 1px solid #9daac688; font: 17px/1.8 var(--pen); break-inside: avoid; }
+.annotation > p { border-left: 2px solid var(--gold); padding-left: 14px; color: #697990; }
+.reply { margin-top: 16px; border-left: 2px solid var(--blue); padding-left: 14px; white-space: pre-wrap; color: var(--desk); }
+.reply h2 { margin-bottom: 4px; color: var(--blue); font: 600 14px/1.7 var(--sans); letter-spacing: .12em; }
+.post .bar { font-size: 16px; }
+#mirror.focused :is(.leaves, .reviewHead, .mailGuide, .mailList),
+body:has(#mirror.focused) :is(header, .readonly, .binder, .crop, .proof) { display: none; }
+body:has(#mirror.focused) #desk { margin-top: 36px; }
+#mirror.focused .mailBar { justify-content: flex-end; }
+
+/* 原话卡与信纸共用蓝金双线，淡墨只落在目标原话上。 */
+dialog.quoteDrawer {
+  width: min(646px, 93vw);
+  padding: 29px 40px 28px;
+  border: 0;
+  box-shadow: 0 2px #b8bdd0, 1px 4px #f4eedf, 2px 10px 8px #020c2d55, 4px 26px 55px #020b2f77;
+  overflow-wrap: anywhere;
+}
+.quoteDrawer::before { content: ''; box-sizing: border-box; }
+.quoteDrawer::backdrop { background: #07153b8c; backdrop-filter: blur(2px); }
+.quoteDrawer .dialogTitle { background: transparent; border: 0; position: static; padding: 12px 0; margin: 0; }
+.quoteDrawer .dialogTitle h1 { font: 700 16px/1.65 var(--sans); color: var(--desk); letter-spacing: .09em; text-shadow: none; }
+.quoteDrawer .close { margin-right: -10px; color: var(--grey); font: 26px/1 Arial; }
+.quoteDate { display: flex; gap: 21px; align-items: baseline; flex-wrap: wrap; margin: 1px 0 20px; color: var(--desk); }
+.quoteDate time { font: 700 40px/1.2 var(--mono); letter-spacing: -.03em; }
+.quoteDate b, .dialogue .target b { color: var(--blue); }
+.dialogue .context { border: none; padding: 0; }
+.context b { display: block; font: 600 13px/1.5 var(--mono); }
+.dialogue p { margin: 0; border-top: 1px solid #9daac684; padding: 17px 0; color: var(--grey); font: 18px/1.7 var(--pen); text-wrap: pretty; white-space: pre-wrap; }
+.dialogue p b { margin-bottom: 6px; }
+.dialogue p.excerpt { background: none; padding: 21px 0; color: var(--ink); font: 23px/1.78 var(--pen); }
+.dialogue mark { background: linear-gradient(100deg, #1440db1d, #8eaafa36 62%, #ffcd6a45); color: var(--desk); padding-block: .08em; box-decoration-break: clone; }
+.quoteDrawer small { color: #65728b; font-size: 13px; }
+@media (max-width: 760px) {
+  .letterStrip { padding: 25px 0 7px; font-size: 13px; letter-spacing: 0; gap: 8px; }
+  #letterPreview { padding-left: 7px; max-width: none; }
+  .readLetters { font-size: 12px; }
+  .letterStrip:not([hidden]) ~ .meta { padding-top: 2cqw; }
+  body:has(#mirror:not([hidden]) .post) header { grid-template-columns: 1fr auto auto; gap: 6px; padding: 6px 0 13px; }
+  body:has(#mirror:not([hidden]) .post) :is(.readonly, .reviewHead > button, .sync small) { display: none; }
+  body:has(#mirror:not([hidden]) .post) nav { grid-column: 3; }
+  body:has(#mirror:not([hidden]) .post) .sync { width: 36px; max-width: none; padding: 0; }
+  body:has(#mirror:not([hidden]) .post) .sync b { font-size: 0; }
+  body:has(#mirror:not([hidden]) .post) .sync b::before { content: '↻'; font: 21px/1 var(--sans); }
+  #mirror:has(.post) { --letter-size: 1.1875rem; padding: 5.8cqw 4.4cqw 12cqw; }
+  #mirror:has(.post) .leaves button { padding: 6px 1px; min-height: 35px; }
+  .mailBar { position: relative; padding: 4px 0 7px; font-size: 13px; gap: 4px; }
+  .mailBar > div { position: absolute; right: 0; top: 4px; gap: 13px; }
+  .mailList { padding-bottom: 0; font-size: 13px; }
+  #mirror:has(.mailList) .leaves button { min-height: 30px; padding-block: 3px; }
+  #mirror:has(.mailList) .mailBar { padding-block: 1px; }
+  #mirror:has(.mailList) .mailBar > div { top: 1px; }
+  .mailList summary { min-height: 29px; line-height: 29px; }
+  .archiveLine { margin: 8px 0 6px; font-size: 12px; line-height: 1.45; letter-spacing: 0; }
+  .archiveLine strong { letter-spacing: .05em; }
+  .post h1 { font-size: clamp(1.25rem, 6.28cqw, 2rem); letter-spacing: 0; margin-bottom: 13px; }
+  .passage + .passage { padding-top: .85em; }
+  .annotation { font-size: 16px; }
+  #mirror.focused .mailBar { min-height: 47px; }
+  dialog.quoteDrawer { padding: 20px 21px 16px; }
+  .quoteDate { gap: 10px; }
+  .quoteDate time { font-size: 29px; }
+  .quoteDate b { font-size: 14px; }
+  .dialogue p { font-size: 17px; }
+  .dialogue p.excerpt { font-size: 20px; }
+}
+@media (max-width: 375px) {
+  body:has(#mirror:not([hidden]) .post) #subtitle { display: none; }
+}
+@media (max-width: 350px) {
+  .mailBar { font-size: 12px; }
+  .mailBar > div { gap: 7px; }
+}
+
+/* A4 典藏信笺。全页延续暖白纸底，页脚放在下页边距内，长信每一页都给正文留足空间。 */
+@page { size: A4 portrait; margin: 16mm 15mm 16mm 16mm; background: #fbf7ee; }
+@page plainLetter {
+  background: #fbf7ee;
+  @bottom-left {
+    content: '私人珍藏 · 本机生成';
+    width: 100%;
+    color: #79859a;
+    font: 7.5pt Consolas, monospace;
+    border-top: .5pt solid #9daac688;
+  }
+}
+@page letter {
+  background: #fbf7ee;
+  @bottom-left {
+    content: '私人珍藏 · 本机生成';
+    width: 50%;
+    color: #79859a;
+    font: 7.5pt Consolas, monospace;
+    border-top: .5pt solid #9daac688;
+  }
+  @bottom-right {
+    content: '全部蓝线原话均可在本机言镜核对前后文';
+    width: 50%;
+    color: #79859a;
+    font: 7.5pt Consolas, monospace;
+    border-top: .5pt solid #9daac688;
+  }
+}
+@media print {
+  body:has(#mirror:not([hidden]) .post) { page: plainLetter; }
+  body:has(#mirror:not([hidden]) .withNotes) { page: letter; }
+  .paged .bookFoot { display: none; }
+  html, body { background: var(--paper); margin: 0; padding: 0; min-height: 0; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  header, .readonly, .skip, #tip, #toast, dialog, dialog::backdrop, body > svg, #desk > svg, #desk::after,
+  #work, .leaves, .reviewHead, button, .mailBar, .mailGuide, .mailList, .post .bar, .archiveLine { display: none !important; }
+  #desk, body:has(#mirror.focused) #desk { width: auto; max-width: none; margin: 0; background: none; transform: none; box-shadow: none; container-type: normal; }
+  #mirror:has(.post) { min-height: 0; padding: 0; animation: none; }
+  .post { max-width: none; font-size: 11.5pt; }
+  .letterHead, .bookFoot { display: flex; justify-content: space-between; gap: 4mm; align-items: baseline; color: var(--grey); font: 8pt/1.65 var(--mono); }
+  .letterHead { margin-bottom: 3mm; break-after: avoid; }
+  .letterHead b { color: var(--desk); letter-spacing: .12em; font: 700 9pt/1.6 var(--sans); white-space: nowrap; }
+  .letterHead > div { text-align: right; }
+  .letterHead time { font-weight: bold; color: var(--desk); letter-spacing: .05em; }
+  .rules { height: 4.8pt; border-top-width: 1.5pt; border-bottom-width: .6pt; break-after: avoid; }
+  .post h1 { margin: 9mm 0 7mm; font-size: 23pt; mask-image: none; text-shadow: none; -webkit-text-stroke: 0; break-after: avoid; }
+  .post .pen, .endMatter { max-width: 35em; margin-inline: auto; }
+  .post:not(.withNotes) h1 { text-align: center; }
+  .withNotes .pen { max-width: none; }
+  .withNotes .passage { display: grid; grid-template-columns: 72% 26%; column-gap: 2%; }
+  .passage + .passage { padding-top: .85em; }
+  .passage p { max-width: none; orphans: 3; widows: 3; }
+  .withNotes .passage::after, .timeMargin { grid-column: 2; grid-row: 1; }
+  .withNotes .passage::after { content: ''; border-left: .5pt solid rgba(11,31,82,.14); }
+  .withNotes .passage + .passage::after { margin-top: -.85em; }
+  .timeMargin { display: block; padding: .25em 0 0 3.58mm; }
+  .marginAnchor, .marginAnchor.lit { color: #5e6d89; }
+  .marginAnchor time { font-size: 8pt; letter-spacing: .01em; }
+  .marginAnchor span { font-size: 9pt; line-height: 1.65; margin-top: 1mm; }
+  .post [role=button] { outline: none; cursor: text; }
+  .anchor, .anchor.lit { color: var(--ink); background: none; text-decoration: underline .5pt #1440db85; }
+  .withNotes .endMatter { width: 72%; margin-left: 0; }
+  .signed { font-size: 9.5pt; margin: 4mm 0 5mm; break-before: avoid; }
+  .annotation { margin-bottom: 4mm; font-size: 10.5pt; padding-top: 3.5mm; line-height: 1.65; }
+  .annotation > p { font-size: 10pt; }
+  .reply { margin-top: 3mm; }
+  .reply h2 { font-size: 9pt; margin: 0; }
+  .bookFoot { margin-top: 12mm; border-top: .5pt solid #9daac688; padding-top: 2.5mm; color: #79859a; font-size: 7.5pt; break-inside: avoid; }
+  /* 用实际版心宽度区分连续预览与分页纸张，避免浏览器重复计算页边距。 */
+  body { container: sheet / inline-size; }
+  @container sheet (min-width: 210mm) {
+    #desk, body:has(#mirror.focused) #desk { width: 210mm; margin: auto; padding: 16mm 15mm 16mm 16mm; }
+    .bookFoot { position: fixed; inset: auto max(15mm, calc(50% - 90mm)) 6mm max(16mm, calc(50% - 89mm)); }
   }
 }

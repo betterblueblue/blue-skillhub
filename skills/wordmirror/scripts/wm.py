@@ -8,7 +8,17 @@
     python wm.py open [--port 0] [--no-browser]   打开仅本机可用的行动复盘
     python wm.py sync [--full]   手动更新来龙去脉
     python wm.py memory list / add / toggle / edit / dismiss / export   查看、修改或导出 AI 记忆卡
-    python wm.py letter list / save / remove / restore / rebut   收藏、移出或反驳阶段来信
+    python wm.py letter list [--all]   查看已收藏的阶段来信与年度长信
+    python wm.py letter pack [--year YYYY] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--as-of YYYY-MM-DD] [--json]
+        只读生成年度朋友长信底料包（覆盖、节奏、片段候选、防踩雷底账）
+    python wm.py letter verify --title 标题 --date YYYY-MM-DD (--body 正文 | --body-file 文件或-)
+        [--kind annual|stage] [--year YYYY | --from YYYY-MM-DD --to YYYY-MM-DD] [--anchor 原话|msg_id ...] [--json]
+        写信前先核验：年度长信要求每处「」引文都有逐字对应的用户原话出处
+    python wm.py letter save --title 标题 --date YYYY-MM-DD (--body 正文 | --body-file 文件或-)
+        [--kind annual|stage] [--year YYYY | --from YYYY-MM-DD --to YYYY-MM-DD] [--anchor 原话|msg_id ...]
+        收藏来信；--body-file 按 UTF-8 读取（自动去 BOM）并规范换行，传 - 从标准输入读取
+    python wm.py web-prompt [--save 路径]   输出可直接复制给网页 AI 的补充记忆提示词（可选保存到文件）
+    python wm.py letter remove / restore / rebut   移出、恢复或反驳已收藏来信
     python wm.py story list / show / merge / split / edit / exclude / undo   查阅和纠正事项
     python wm.py shelved list / drop / promote   查看、放下或重新开始搁置想法
     python wm.py promise           看说过要做的事
@@ -43,6 +53,7 @@
 import os, sys, subprocess, json, datetime, re
 import argparse
 from contextlib import ExitStack
+from pathlib import Path
 import _common as common
 from _registry import norm_agent
 
@@ -427,7 +438,7 @@ def cmd_ctx(args):
     if opt.around < 0:
         parser.error('--around 不能为负数')
 
-    from _desk import context_sessions
+    from _desk import context_sessions, order_session_rows
     from _privacy import Privacy
     policy = Privacy(DATA)
     sessions, hit = context_sessions(DATA, policy, agent=opt.agent, msg_id=opt.target)
@@ -436,16 +447,8 @@ def cmd_ctx(args):
         keys = [k for k in sessions if k[1].startswith(opt.target)]
     shown = False
     for key in keys:
-        items = [('用户' if row['role'] == 'user' else 'AI', row) for row in sessions[key]]
-        # 两份语料各自编号，同号时用户在前。旧数据按各自文件里的先后顺序交替展示。
-        numbered = all(str(r.get('seq')).isdigit() for _, r in items)
-        if numbered:
-            items.sort(key=lambda pair: int(pair[1]['seq']))
-        else:
-            from itertools import zip_longest
-            users = [p for p in items if p[0] == '用户']
-            replies = [p for p in items if p[0] == 'AI']
-            items = [p for pair in zip_longest(users, replies) for p in pair if p]
+        ordered_rows, mode, uncertain = order_session_rows(sessions[key])
+        items = [('用户' if row['role'] == 'user' else 'AI', row) for row in ordered_rows]
         turns = []
         for role, row in items:
             if not turns or role == '用户':
@@ -457,8 +460,11 @@ def cmd_ctx(args):
             continue
         shown = True
         print(policy.clean('=== %s | sid=%s ===' % key))
-        if not numbered:
-            print('缺少顺序号，按各文件原始顺序并列，无法确认实际对应关系。')
+        if uncertain:
+            if mode == 'ts_uncertain':
+                print('多文件或同一时刻的记录无法唯一确定先后，相邻问答对应关系仅供参考。')
+            else:
+                print('旧记录缺少精确时间顺序，相邻问答对应关系仅供参考。')
         start = 0 if opt.all else max(0, matches[0] - opt.around)
         stop = len(turns) if opt.all else matches[-1] + opt.around + 1
         for i, turn in enumerate(turns[start:stop], start + 1):
@@ -829,6 +835,51 @@ def _chronicle(cmd, args):
         print('已转入当前计划，验真卡编号：', result['bet_id'])
 
 
+def _add_letter_body_arguments(parser):
+    """--body 与 --body-file 二选一；两者互斥与不能为空交由 _read_letter_body 统一检查。"""
+    parser.add_argument('--body')
+    parser.add_argument('--body-file', dest='body_file')
+
+
+def _read_letter_body(body, body_file):
+    """读取来信正文，供 letter verify 与 letter save 共用。
+
+    --body 与 --body-file 互斥且必填；--body-file 传 - 从标准输入读取，否则读取文件。
+    统一按 UTF-8（utf-8-sig 自动去 BOM）读取，并把 \r\n 与 \r 归一成 \n。
+    """
+    if body is not None and body_file is not None:
+        raise ValueError('--body 与 --body-file 不能同时填写，请二选一。')
+    if body is None and body_file is None:
+        raise ValueError('请用 --body 或 --body-file 提供来信正文。')
+    try:
+        if body_file is not None:
+            if body_file == '-':
+                buffer = getattr(sys.stdin, 'buffer', None)
+                text = (buffer.read().decode('utf-8-sig') if buffer is not None
+                        else sys.stdin.read().lstrip('\ufeff'))
+            else:
+                with open(body_file, 'r', encoding='utf-8-sig', newline='') as stream:
+                    text = stream.read()
+        else:
+            text = body
+    except UnicodeDecodeError:
+        raise ValueError('来信正文必须是 UTF-8 编码的文字。') from None
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    if not text.strip():
+        raise ValueError('来信正文不能为空。')
+    return text
+
+
+def _parse_letter_anchors(values):
+    anchors = []
+    for value in values:
+        quote, sep, mid = value.rpartition('|')
+        if not sep:
+            raise ValueError('请按“原话|msg_id”填写原话出处。')
+        anchors.append(dict(quote=quote, msg_id=mid))
+    return anchors
+
+
 def _memory_command(cmd, args):
     import uuid
     import _memory as memory
@@ -852,11 +903,31 @@ def _memory_command(cmd, args):
                 change.add_argument('--restore', action='store_true')
     else:
         listing.add_argument('--all', action='store_true')
+        pack = sub.add_parser('pack', allow_abbrev=False)
+        pack.add_argument('--year')
+        pack.add_argument('--from', dest='date_from', type=_action_date)
+        pack.add_argument('--to', dest='date_to', type=_action_date)
+        pack.add_argument('--as-of', dest='as_of', type=_action_date)
+        pack.add_argument('--json', action='store_true')
+        verify = sub.add_parser('verify', allow_abbrev=False)
+        verify.add_argument('--title', required=True)
+        verify.add_argument('--date', type=_action_date, required=True)
+        _add_letter_body_arguments(verify)
+        verify.add_argument('--anchor', action='append', default=[])
+        verify.add_argument('--kind', choices=memory.LETTER_KINDS, default=None)
+        verify.add_argument('--year')
+        verify.add_argument('--from', dest='date_from', type=_action_date)
+        verify.add_argument('--to', dest='date_to', type=_action_date)
+        verify.add_argument('--json', action='store_true')
         save = sub.add_parser('save', allow_abbrev=False)
         save.add_argument('--title', required=True)
         save.add_argument('--date', type=_action_date, required=True)
-        save.add_argument('--body', required=True)
+        _add_letter_body_arguments(save)
         save.add_argument('--anchor', action='append', default=[])
+        save.add_argument('--kind', choices=memory.LETTER_KINDS, default=None)
+        save.add_argument('--year')
+        save.add_argument('--from', dest='date_from', type=_action_date)
+        save.add_argument('--to', dest='date_to', type=_action_date)
         for name in ('remove', 'restore', 'rebut'):
             change = sub.add_parser(name, allow_abbrev=False)
             change.add_argument('letter_id')
@@ -883,12 +954,49 @@ def _memory_command(cmd, args):
             if not letters:
                 print('还没有收藏阶段来信。')
             for row in letters:
-                print(row['letter_id'], row['date'], row['title'], '已移出' if row['archived'] else '')
+                kind_label = '年度长信' if row.get('kind') == 'annual' else '阶段来信'
+                print(row['letter_id'], row['date'], row['title'], kind_label,
+                      '已移出' if row['archived'] else '')
                 print(row['body'])
                 for anchor in row['anchors']:
                     print('原话：', anchor['quote'], anchor['resolved_msg_id'])
                 for reply in row['rebuttals']:
                     print('对「' + reply['quote'] + '」的看法：', reply['note'])
+        return
+    if action == 'pack':
+        import _letter_pack as letter_pack
+        pack_data = letter_pack.build_letter_pack(BASE, year=fields['year'], date_from=fields['date_from'],
+                                                   date_to=fields['date_to'], as_of=fields['as_of'])
+        if fields['json']:
+            print(json.dumps(pack_data, ensure_ascii=False))
+        else:
+            sys.stdout.write(letter_pack.format_letter_pack_text(pack_data))
+        return
+    if action == 'verify':
+        if fields['kind'] is None:
+            message = '提示：未指定 --kind，按阶段来信核验；如果这是年度长信，请显式加 --kind annual。'
+            print(message, file=sys.stderr if fields['json'] else sys.stdout)
+            fields['kind'] = 'stage'
+        res = memory.verify_letter(BASE, title=fields['title'], date=fields['date'],
+                                   body=_read_letter_body(fields.get('body'), fields.get('body_file')),
+                                   anchors=_parse_letter_anchors(fields.get('anchor') or []),
+                                   kind=fields['kind'], year=fields.get('year'),
+                                   date_from=fields.get('date_from'), date_to=fields.get('date_to'))
+        if fields['json']:
+            print(json.dumps(res, ensure_ascii=False))
+        elif res['ok']:
+            print('核验通过：已核验 %d 处引文，%d 条原话出处有效。'
+                  % (res['quote_count'], len(res['resolved_anchors'])))
+            for warning in res.get('warnings') or []:
+                print('提醒：' + warning)
+        else:
+            print('核验未通过：')
+            for error in res['errors']:
+                print(' - ' + error)
+            for warning in res.get('warnings') or []:
+                print('提醒：' + warning)
+        if not res['ok']:
+            sys.exit(1)
         return
     fields['op_id'] = uuid.uuid4().hex
     if cmd == 'memory':
@@ -899,13 +1007,33 @@ def _memory_command(cmd, args):
         print('已保存 AI 记忆卡：', memory.apply_memory_action(BASE, fields)['card_id'])
     else:
         if action == 'save':
-            fields['anchors'] = []
-            for value in fields.pop('anchor'):
-                quote, sep, mid = value.rpartition('|')
-                if not sep:
-                    raise ValueError('请按“原话|msg_id”填写原话出处。')
-                fields['anchors'].append(dict(quote=quote, msg_id=mid))
-        print('已保存阶段来信的更改：', memory.apply_letter_action(BASE, fields)['letter_id'])
+            fields['body'] = _read_letter_body(fields.pop('body', None), fields.pop('body_file', None))
+            fields['anchors'] = _parse_letter_anchors(fields.pop('anchor', []))
+            if fields.get('kind') is None:
+                print('提示：未指定 --kind，按阶段来信保存；如果这是年度长信，请显式加 --kind annual。')
+                fields['kind'] = 'stage'
+        label = '年度长信' if fields.get('kind') == 'annual' else '阶段来信'
+        print('已保存%s的更改：' % label, memory.apply_letter_action(BASE, fields)['letter_id'])
+
+
+def cmd_web_prompt(args):
+    notes_dir = Path(BASE) / 'imports' / 'web-notes'
+    parser = _ActionParser(prog='wm.py web-prompt', allow_abbrev=False)
+    parser.add_argument('--save', help=(
+        '把提示词同时保存到这个文件（UTF-8）；网页 AI 生成的补充文档请另存到 %s，扩展名 .md / .json / .txt'
+        % notes_dir))
+    opts = parser.parse_args(args)
+    import _letter_pack as letter_pack
+    text = letter_pack.web_prompt_text(BASE)
+    if opts.save:
+        target = os.path.abspath(opts.save)
+        os.makedirs(os.path.dirname(target) or '.', exist_ok=True)
+        with open(target, 'w', encoding='utf-8', newline='\n') as stream:
+            stream.write(text)
+    # 本机绝对保存路径只放在 CLI 外围提示里，不进入要粘贴给第三方网页 AI 的提示词正文。
+    print('保存提示：网页 AI 生成的补充文档请保存到本机目录 %s（扩展名 .md / .json / .txt）；'
+          '下面只输出提示词正文，可整段复制。' % notes_dir, file=sys.stderr)
+    sys.stdout.write(text if text.endswith('\n') else text + '\n')
 
 
 def main():
@@ -930,6 +1058,8 @@ def main():
         _records(cmd, sys.argv[2:])
     elif cmd == 'ctx':
         cmd_ctx(sys.argv[2:])
+    elif cmd == 'web-prompt':
+        cmd_web_prompt(sys.argv[2:])
     elif cmd == 'promise':
         cmd_promise(sys.argv[2:])
     elif cmd == 'bind':

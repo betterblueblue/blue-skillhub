@@ -327,19 +327,26 @@ _NEGATIVE = re.compile(r'没|未|不|并无|请|能否|可否|哪天|几时|何�
 def _stage(text):
     if desk._EXERCISE.search(text) or desk._CODE_RESULT.search(text) or desk._NOT_OWN_RESULT.search(text):
         return '起念'
+    masked = common.mask_action_transitions(text)
+    if common.third_party_result(masked):
+        # 主语是家人/同事/他人等第三方时，不再靠单独的完成词判回“已完成”。
+        return '起念'
     if _TURN.search(text):
         return '转折'
     if _PAUSE.search(text):
         return '停滞'
-    if actions._NOT_RESULT.search(text) or _NEGATIVE.search(text):
-        return '起念'
-    if re.search(r'完成了?(?:第|一部分|一半|初稿|原型|样稿|首版|部分|[0-9]+%)', text):
-        return '推进'
-    if re.search(r'考试|考了|模考', text) and not re.search(r'考完|交卷|成绩出来|考试结束|考试通过|通过了考试', text):
-        return '推进' if _PROGRESS.search(text) else '起念'
-    if desk._shipped(text) or _FINISH.search(text):
+    if common.is_shipped_action(text):
         return '完成'
-    return '推进' if _PROGRESS.search(text) else '起念'
+    if common.action_not_result(masked) or _NEGATIVE.search(masked):
+        return '起念'
+    if re.search(r'完成了?(?:第|一部分|一半|初稿|原型|样稿|首版|部分|[0-9]+%)', masked):
+        return '推进'
+    if re.search(r'考试|考了|模考', masked) and not re.search(
+            r'考完|交卷|成绩出来|考试结束|考试通过|通过了考试', masked):
+        return '推进' if _PROGRESS.search(masked) else '起念'
+    if _FINISH.search(masked):
+        return '完成'
+    return '推进' if _PROGRESS.search(masked) else '起念'
 
 
 _PREFIX = re.compile(r'^(?:今天|昨天|最近|我们|我|想做|想要|准备|打算|计划|开始|已经|要做|先做|决定|继续|关于|这个|把|给|做个|做一个|一个|做|了|\s)+')
@@ -524,7 +531,8 @@ def _groups(rows, assigned, policy, rules, aliases, report):
             continue
         if sid in report.stories:
             line = report.stories[sid]
-            row['line_session'] = (norm_agent(row['agent']), row['sid'] or mid, row['date'])
+            row['line_session'] = (norm_agent(row['agent']), row['sid'] or mid,
+                                   common.effective_local_date(row) or row['date'])
             if any(mid in e['refs'] for e in line.get('events', [])):
                 row['kind'] = 'other'  # 成果按里程碑算一次，不再按所引原话重复计数。
         groups[sid].append((original, row))
@@ -547,7 +555,9 @@ def eligible(text, *, cited=False):
 
 
 def order(row):
-    return row['date'], str(row.get('ts') or ''), int(row['seq']) if str(row.get('seq')).isdecimal() else 0
+    return (common.effective_local_date(row) or row.get('date') or '',
+            common.sortable_timestamp(row),
+            int(row['seq']) if str(row.get('seq')).isdecimal() else 0)
 
 
 def _evidence(data, policy, aliases, groups):
@@ -578,7 +588,8 @@ def _build_story(sid, members, title, edit, evidence, idle, signature, now, poli
         text = policy.clean(msg).strip()
         tool = policy.clean(row['agent'])
         tools.setdefault(norm_agent(row['agent']), tool)
-        nodes.append(dict(node_id='node-' + desk._key(row['msg_id']), date=row['date'], stage=stage,
+        nodes.append(dict(node_id='node-' + desk._key(row['msg_id']),
+                          date=common.effective_local_date(row) or row['date'], stage=stage,
                           tool=tool, msg_id=row['msg_id'], msg_fp=common.message_fingerprint(row),
                           excerpt=text[:180], summary=text[:72]))
     # 后续又提出目标、卡住或继续推进，就不能凭以前完成的一步判定整件事结束。
@@ -650,7 +661,7 @@ def _report_recipes(report, rules, stories):
         seen.add(rule)
         if ids and not quote:
             row = report.by_id[ids[0]]
-            date, quote = row['date'], report.clean(row['msg'])
+            date, quote = common.effective_local_date(row) or row['date'], report.clean(row['msg'])
         title = re.split(r'——|：|。', rule, 1)[0]
         key = 'recipe-' + desk._key(rule)
         feedback = rules['recipe_feedback'].get(key, {})
@@ -801,7 +812,10 @@ def _compute(data, day, previous, policy, rules, mode, input_sig, preloaded=None
                 if _stage(row['msg']) == '起念' and (not desk._project_name(policy.clean(row['proj'])) or len(groups) > 100):
                     continue
         edit = rules['summary_edits'].get(sid, {})
-        idle = len(members) >= 3 and (day - desk._day(members[-1][1]['date'])).days >= 60
+        idle = False
+        if len(members) >= 3:
+            last_day = common.effective_local_date(members[-1][1]) or members[-1][1]['date']
+            idle = (day - desk._day(last_day)).days >= 60
         inputs = [(origin, r['msg_id'], common.message_fingerprint(r), r['date'], r['agent'], _sig(r['msg']))
                   for origin, r in members]
         fingerprints.extend(inputs)

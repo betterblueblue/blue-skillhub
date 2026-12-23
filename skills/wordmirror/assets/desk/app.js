@@ -35,7 +35,7 @@ function opIdentity(path, body) {
     body.id ??
     body.item_id ??
     body.card_id ??
-    body.letter_id ??
+    body[runtime.letterKey] ??
     body.idea_id ??
     body.story_id ??
     body.source_story_id ??
@@ -228,33 +228,65 @@ function amendLine(i, button) {
       ({status}) => reportEdit('line', {title: item.title, status}));
   }
 }
+function sourceDay(row, short = false) {
+  const approx = row.date_confidence && row.date_confidence !== 'exact';
+  const label = row.date_label || (row.date ? (approx ? '约 ' : '') + row.date : '');
+  return short ? label.replace(/\d{4}-(\d\d)-(\d\d)$/, '$1.$2') : label;
+}
+function sourceLine(row, short = false) {
+  return [row.tool || row.agent, sourceDay(row, short)].filter(Boolean).map(print).join(' · ');
+}
 function quote(row) {
   const s = plain(row.msg || row.excerpt || row.full || row.quote || '');
   const short = s.slice(0, 86) + '…';
   const text =
     s.length > 100 ? `<details><summary>展开完整原话</summary><p>${esc(s)}</p></details>` : '';
-  return `<article class="source"><b>${esc([row.tool || row.agent, row.date].filter(Boolean).join(' · '))}</b><p class="excerpt">${esc(text ? short : s)}</p>${text}${live && row.ref ? btn('展开前后文', 'context', esc(row.ref)) : ''}<div></div></article>`;
+  return `<article class="source"><b>${sourceLine(row)}</b><p class="excerpt">${esc(text ? short : s)}</p>${text}${live && row.ref ? btn('展开前后文', 'context', esc(row.ref)) : ''}<div></div></article>`;
 }
-async function context(ref, target) {
-  target.innerHTML = '<p>正在查找当时的记录…</p>';
+async function context(ref, target, excerpt = '') {
+  if (!excerpt) target.innerHTML = '<p>正在查找当时的记录…</p>';
   try {
-    const { messages, note } = await api('context', { [refField]: ref, around: 4 });
-    target.innerHTML = messages.length
-      ? `<div class="context">${note ? `<small>${esc(note)}</small>` : ''}${messages.map((m) => `<p class="${m.highlight ? 'target' : ''}">${esc(m.role === 'user' ? '我' : m.agent || 'AI')}：${m.highlight ? `<mark>${print(m.msg)}</mark>` : print(m.msg)}</p>`).join('')}</div>`
-      : '<p>未找到这条原话，可能已被排除。</p>';
+    const { messages, note, order_uncertain } = await api('context', { [refField]: ref, around: 4 });
+    const uncertain = order_uncertain || messages.some((m) => m.order_uncertain === true);
+    const drawer = target.closest('.quoteDrawer');
+    const hint = uncertain ? '较早记录缺少精确时间顺序，相邻问答仅供参考' : note;
+    const turns = messages.map((m) => {
+      const person = m.role === 'user' ? (drawer ? '当时的你' : '你') : (drawer ? 'AI 回复' : 'AI');
+      const label = [person, m.date_label].filter(Boolean).map(print).join(' · ');
+      const text = plain(m.msg).replace(/\r\n?/g, '\n');
+      let content = esc(text);
+      if (m.highlight) {
+        const at = excerpt ? text.indexOf(excerpt) : -1;
+        content = at < 0 ? `<mark>${content}</mark>` :
+          `${esc(text.slice(0, at))}<mark>${esc(excerpt)}</mark>${esc(text.slice(at + excerpt.length))}`;
+      }
+      return `<p class="${m.highlight ? 'target excerpt' : ''}"><b>${label}</b><span>${content}</span></p>`;
+    });
+    if (messages.length) {
+      target.innerHTML = `<div class="context">${turns.join('')}${hint ? `<small>${print(hint)}</small>` : ''}</div>`;
+    } else {
+      const missing = '<small>未找到这条原话，可能已被排除。</small>';
+      if (excerpt) target.insertAdjacentHTML('beforeend', missing);
+      else target.innerHTML = missing;
+    }
   } catch (e) {
-    target.replaceChildren();
+    if (!excerpt) target.replaceChildren();
     throw e;
   }
 }
 function showQuote(row) {
-  const d = modal('当时的原话', quote(row) + offline);
-  if (live && row.ref) d.querySelector('[data-act=context]').click();
+  const tool = plain(row.tool || row.agent) || '原话记录';
+  const text = plain(row.msg || row.excerpt || row.full || row.quote).replace(/\r\n?/g, '\n');
+  const d = modal('当时的原话', `<div class="quoteDate"><time>${print(sourceDay(row))}</time><b>${esc(tool)}</b></div>
+    <div class="dialogue"><p class="excerpt"><mark>${esc(text)}</mark></p></div>
+    ${live ? '' : '<small>本机打开可展开完整前后文</small>'}`, 'quoteDrawer');
+  if (live && row.ref) return context(row.ref, d.querySelector('.dialogue'), text);
 }
 // 报告正文只按文字排版，不执行其中的链接或标记。
-const plain = (text) => String(text ?? '')
+const displayText = (text) => String(text ?? '')
   .replace(/https?:\/\/[^\s「」。，；）)]+/gi, '〔链接已隐藏〕')
-  .replace(/\b(?:[ua]_[\w-]+|[cm]-\d+|C[01]\d)\b/g, '').trim();
+  .replace(/\b(?:[ua]_[\w-]+|[cm]-\d+|C[01]\d)\b/g, '');
+const plain = (text) => displayText(text).trim();
 const print = (text) => esc(plain(text));
 function citation({ text, date, tool }) {
   if (!text) return '';
@@ -334,7 +366,7 @@ async function update(i, b) {
     }
   });
 }
-function change(side) {
+function change(side, start = 0) {
   if (side === mirror) return;
   stop();
   mirror = side;
@@ -349,11 +381,12 @@ function change(side) {
   const panel = side ? $('#mirror') : $('#work');
   panel.classList.remove('paperFlip');
   void panel.offsetWidth;
-  panel.classList.add('paperFlip');
+  if (!side) $('#mirror').classList.remove('focused');
+  if (start !== 5) panel.classList.add('paperFlip');
   window.scrollTo(0, 0);
   if (side) {
     $('#desk').classList.remove('revealed');
-    return openChapter(0);
+    return openChapter(start, start === 5);
   }
   document.title = '行动复盘 · 言镜';
   work();
@@ -423,6 +456,11 @@ const actions = {
   close: (i, b) => b.closest('dialog').close(),
   work: () => change(false),
   mirror: () => change(true),
+  readLetters: async () => {
+    letterId = undefined;
+    await change(true, 5);
+    if (mirror && chapter === 5) $('.post h1')?.focus({ preventScroll: true });
+  },
   readNote,
   leaf,
   sync,
@@ -439,7 +477,7 @@ const actions = {
   },
 };
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-act]');
+  const b = e.target.closest('button[data-act], [role=button][data-act]');
   if (!b || b.disabled) return;
   const fn = actions[b.dataset.act];
   if (fn) attempt(() => fn(+b.dataset.i, b));
@@ -465,6 +503,12 @@ const reportReady = live && attempt(async () => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+  const actBtn = e.target.closest('[role=button][data-act]');
+  if (actBtn && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    actBtn.click();
+    return;
+  }
   let parent = e.target.closest('[role=tablist]');
   if (!parent) return;
   const buttons = [...parent.querySelectorAll('[role=tab]')],

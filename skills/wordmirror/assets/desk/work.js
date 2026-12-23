@@ -11,10 +11,38 @@ const plans = () => view.bets.filter((p) => p.status === 'active');
 const holds = () => view.freezes.filter((p) => p.status === 'paused');
 const activity = (o) => `推进 ${o.progress_count} 次 · 准备 ${o.prep_count} 次`;
 const countsFor = (o) => `做成 ${o.shipped_count} 件 · ${activity(o)}`;
+let coverRequest = 0;
+function drawLetterStrip() {
+  const count = live ? view.letter_count : DESK_DATA.letters.length;
+  const latest = live ? view.mailCover : DESK_DATA.letters[0];
+  $('.letterStrip').hidden = !count;
+  const preview = $('#letterPreview');
+  preview.replaceChildren();
+  if (count && latest) {
+    const kind = latest.kind === 'annual' ? '年度来信' : '阶段来信';
+    preview.innerHTML = `<strong>${esc(latest.date.slice(0, 4))} ${kind}</strong> · ${print(latest.title)}`;
+  } else if (count) preview.textContent = '收藏的来信';
+  if (!live || !count || latest || view.loadingCover) return;
+  // 首页只取最新信题，打开信箱再读正文。切换日期后丢弃旧请求。
+  const current = view, n = ++coverRequest;
+  current.loadingCover = true;
+  attempt(async () => {
+    try {
+      const cover = await api('mail-preview', { cover: 1 });
+      if (view !== current || n !== coverRequest) return;
+      view.letter_count = cover.count;
+      view.mailCover = cover;
+      drawLetterStrip();
+    } finally {
+      current.loadingCover = false;
+    }
+  });
+}
 function drawNote() {
   const strip = $('.noteStrip');
   strip.hidden = !report;
   strip.querySelector('span').textContent = plain(report?.note.title || '');
+  drawLetterStrip();
 }
 function work() {
   drawNote();
@@ -72,14 +100,19 @@ function work() {
 function pickRange() {
   const input = (id, name, date) =>
     `<div><label for="${id}">${name}</label><input type="date" id="${id}" value="${esc(date)}"></div>`;
-  modal(
+  const picker = modal(
     '选择日期区间',
     `<div class="quick">${presets.map(([name, key], i) => btn(name, 'preset', i, '', `aria-pressed="${view.range === key}"`)).join('')}</div>` +
       (live
-        ? `<div class="dates">${input('start', '开始日期', view.span.from) + input('end', '结束日期', view.span.to)}</div>${btn('应用日期区间', 'apply', '', 'primary')}<p><a href="${esc(runtime.exportUrl + '?' + new URLSearchParams(period))}" download>导出当前区间的离线版</a></p>`
+        ? `<div class="dates">${input('start', '开始日期', view.span.from) + input('end', '结束日期', view.span.to)}</div>${btn('应用日期区间', 'apply', '', 'primary')}
+          <p role="status" id="pendingRange"></p><p><a href="${esc(runtime.exportUrl + '?' + new URLSearchParams(period))}" download aria-label="导出当前区间的离线版" aria-describedby="copyScope pendingRange"><span id="copyScope">保存私人工作台副本（含全部预设时段、复盘与可见来信）</span></a></p>`
         : offline),
     'picker',
   );
+  if (live) picker.addEventListener('input', () => {
+    const changed = $('#start').value !== view.span.from || $('#end').value !== view.span.to;
+    $('#pendingRange').textContent = changed ? '新日期还没应用。想把这段时间也存进副本，请先点「应用日期区间」。' : '';
+  });
 }
 async function applyRange(next) {
   const d = topD();

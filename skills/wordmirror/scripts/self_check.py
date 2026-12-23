@@ -4,10 +4,12 @@
 用法：
   python scripts/self_check.py            # 快检（非严格引文模式）
   python scripts/self_check.py --strict   # 严格交付模式（引文不可验证直接判失败）
+  python scripts/self_check.py --strict --scope letter   # 年度长信快车道：只验数据目录、隐私清单、可见语料、已收藏来信与离线页
   python scripts/self_check.py --web      # 连浏览器一起验
 """
 import argparse
 import shutil
+from collections import Counter
 import glob
 import json
 import os
@@ -23,6 +25,8 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--mode', choices=['dev'])
 mode.add_argument('--strict', action='store_true')
 parser.add_argument('--web', action='store_true')
+parser.add_argument('--scope', choices=('all', 'letter'), default='all')
+parser.add_argument('--require-annual', action='store_true', help='--strict --scope letter 时强制要求至少有一封年度长信')
 args = parser.parse_args()
 strict = args.strict
 dev = args.mode == 'dev'
@@ -44,6 +48,173 @@ results = []
 
 def check(name, ok, detail=''):
     results.append((PASS if ok is True else (WARN if ok is None else FAIL), name, detail))
+
+
+def finish():
+    fails = sum(mark == FAIL for mark, _, _ in results)
+    warns = sum(mark == WARN for mark, _, _ in results)
+    for mark, name, detail in results:
+        print(' %s %-16s %s' % (mark, name, detail))
+    print('结果: %d 通过 / %d 警告 / %d 失败' % (len(results) - fails - warns, warns, fails))
+    if fails:
+        sys.exit(1)
+    print('结论: ' + ('出厂静态检查通过' if dev else '严格模式通过' if strict else '检查通过'))
+
+
+def validate_offline_page(page):
+    """核对离线单页：零外联、零令牌、CSP、零内部淘汰词，且双态数据齐全。"""
+    decoder = json.JSONDecoder()
+    runtime = decoder.raw_decode(page.split('const DESK_RUNTIME = ', 1)[1])[0]
+    content = decoder.raw_decode(page.split('const DESK_DATA = ', 1)[1])[0]
+    if not isinstance(content, dict):
+        return False, '离线页 DESK_DATA 不是 JSON 对象'
+    old = '干活 照镜 完整事脉 今昔对答 成功配方 想法坟场 群聊剧场 镜中来信 开新坑 查旧账 落盘 收口 闭环 snapshot msg_id'.split() + ['蓝 2']
+    # 不把用户原话误判为界面文案。
+    ui = re.sub(r'^const DESK_DATA = .*$', '', page, flags=re.M)
+    terms = [word for word in old if word in ui]
+    external = re.search(r'''(?:src|href)\s*=\s*['"]https?://|url\(\s*['"]?https?://|@import|fetch\(['"]https?://''', ui, re.I)
+    safe = runtime == {'mode': 'static'} and 'X-WM-Token' not in page and "connect-src 'none'" in ui
+    complete = ({'periods', 'chronicle', 'memory', 'perspectives', 'letters'} <= content.keys()
+                and isinstance(content.get('letters'), list))
+    ok = safe and complete and not terms and not external
+    detail = ('零外联、零令牌、零淘汰词，双态数据齐全' if ok
+              else f'安全:{safe} 数据齐全:{complete} 外联:{bool(external)} 淘汰词:{terms}')
+    return ok, detail
+
+
+def run_web_check(desk_file):
+    """浏览器全页加载检查；未生成离线页直接失败，playwright 缺失则警告跳过。"""
+    if not desk_file.is_file():
+        check('浏览器全页加载', False, '缺少 desk.html，请先运行 python scripts/render.py all。')
+        return
+    try:
+        from playwright.sync_api import sync_playwright
+        errs = []
+        with sync_playwright() as pw:
+            b = pw.chromium.launch()
+            pg = b.new_page()
+            pg.on('pageerror', lambda e: errs.append(str(e)[:80]))
+            pg.on('console', lambda m: errs.append(m.text[:80]) if m.type == 'error' else None)
+            pg.goto(desk_file.as_uri())
+            if not pg.locator('#ranges button').count():
+                errs.append('行动页未初始化')
+            pg.locator('#mirrorTab').click()
+            if pg.locator('#mirror [role=tab]').count() != 6:
+                errs.append('缺少复盘标签')
+            b.close()
+        detail = '1 页双态零JS错误'
+        check('浏览器全页加载', not errs, detail if not errs else str(errs[:2]))
+    except ImportError:
+        check('浏览器全页加载', None, 'playwright 未装，跳过')
+
+
+def run_letter_scope():
+    """年度长信快车道：不依赖画像与报告，独立验真数据、隐私清单、语料、来信与离线页。"""
+    home = Path(DATA).parent
+    # 1. 数据目录与隐私脱敏规则：文件损坏直接判失败，绝不跳过。
+    ok_dir = os.path.isdir(DATA)
+    check('数据目录', ok_dir, '数据目录就位' if ok_dir else '未找到数据目录：' + DATA)
+    policy = None
+    try:
+        words = privacy.load_redact_list(DATA)
+        policy = privacy.Privacy(DATA)
+        check('隐私脱敏规则', True, '脱敏词 %d 条，来源排除清单合法' % len(words))
+    except (OSError, ValueError, RecursionError) as exc:
+        check('隐私脱敏规则', False, str(exc) or '隐私脱敏规则文件损坏')
+    # 2. 可见语料必须非空。
+    if policy is None:
+        check('可见语料非空', False, '隐私规则无法读取，未能核对语料')
+    else:
+        try:
+            sources = memory.Sources(home, policy)
+            check('可见语料非空', bool(sources.visible),
+                  '可见原话 %d 条' % len(sources.visible) if sources.visible
+                  else '没有可见原话，请先导入语料。')
+        except (OSError, ValueError, RecursionError) as exc:
+            check('可见语料非空', False, str(exc) or '语料无法读取')
+    # 3. 逐封核验未移出的来信：没有可核验来信、任一来信不通过都算失败。
+    try:
+        verified = memory.verify_saved_letters(home)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        check('来信严格验真', False, str(exc) or '来信账本无法读取')
+    else:
+        failed = [row for row in verified if not row['ok']]
+        if not verified:
+            check('来信严格验真', False, '没有可核验的来信，请先收藏一封年度长信。')
+        elif failed:
+            detail = '；'.join(
+                '%s：%s' % (row.get('letter_id') or '来信', '，'.join(row.get('errors') or ['核验失败']))
+                for row in failed)
+            check('来信严格验真', False, '%d 封来信中有 %d 封未通过：%s' % (len(verified), len(failed), detail))
+        else:
+            annual = sum(1 for row in verified if row.get('kind') == 'annual')
+            stage = len(verified) - annual
+            quotes = sum(row.get('quote_count') or 0 for row in verified)
+            check('来信严格验真', True, '已核验 %d 封来信（年度长信 %d 封，阶段来信 %d 封），共 %d 处引文'
+                  % (len(verified), annual, stage, quotes))
+            if annual == 0:
+                check('年度长信', False if args.require_annual else None,
+                      '当前信箱只有阶段来信，没有年度长信；年度长信请用 wm.py letter save --kind annual 收藏'
+                      + ('（已开启 --require-annual）。' if args.require_annual else '。'))
+    # 4. 离线单页已存在时复用同一套离线页检查；--web 时再跑浏览器。
+    desk_file = Path(PROD) / 'html/desk.html'
+    if desk_file.is_file():
+        try:
+            page_text = desk_file.read_text(encoding='utf-8')
+            ok, detail = validate_offline_page(page_text)
+            if ok:
+                content = json.JSONDecoder().raw_decode(page_text.split('const DESK_DATA = ', 1)[1])[0]
+                embedded = content.get('letters') if isinstance(content, dict) else None
+                embedded_visible = [item for item in embedded
+                                    if isinstance(item, dict) and not item.get('archived')] \
+                    if isinstance(embedded, list) else []
+                visible = memory.count_visible_letters(home)
+                if not isinstance(embedded, list) or len(embedded_visible) != visible:
+                    ok = False
+                    detail = (f'离线页内嵌可见来信 {len(embedded_visible)} 封，当前信箱未移出可见来信 {visible} 封，'
+                              '对不上；请重新运行 python scripts/render.py all 更新离线页')
+                else:
+                    view_policy = policy
+                    if view_policy is None:
+                        try:
+                            view_policy = privacy.Privacy(DATA)
+                        except (OSError, ValueError, RecursionError):
+                            view_policy = None
+
+                    def clean_text(value):
+                        text = str(value or '')
+                        return view_policy.clean(text) if view_policy is not None else text
+
+                    def letter_tuple(item):
+                        if not isinstance(item, dict):
+                            return None
+                        return (clean_text(item.get('title')), clean_text(item.get('date')),
+                                clean_text(item.get('body')))
+
+                    expected = Counter(letter_tuple(item) for item in memory.list_letters(home, include_archived=False))
+                    actual = Counter(letter_tuple(item) for item in embedded_visible)
+                    if expected != actual:
+                        ok = False
+                        detail = ('离线页内嵌来信与当前信箱未移出信件的内容或日期不一致'
+                                  '（已逐封核对脱敏后的标题、日期、正文）；请重新运行 python scripts/render.py all 更新离线页')
+                    else:
+                        detail = f'{detail}；离线页可见来信 {len(embedded_visible)} 封与信箱一致'
+            check('行动复盘离线页', ok, detail)
+        except (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError) as exc:
+            check('行动复盘离线页', False, str(exc) or '离线页格式有误')
+    else:
+        check('行动复盘离线页', None, '还没有 products/html/desk.html，跳过')
+    if args.web:
+        run_web_check(desk_file)
+    else:
+        check('浏览器全页加载', None, '跳过（--web 开启）')
+
+
+# 年度长信快车道只验来信相关项；--mode dev 仍按原规则做全量出厂静态检查。
+if not dev and args.scope == 'letter':
+    run_letter_scope()
+    finish()
+    sys.exit(0)
 
 
 BS = chr(92)
@@ -118,19 +289,8 @@ if not missing_tpl and (dev or desk_file.is_file()):
         # 开发检查只组装空白样本，不读取用户的工作目录。
         page = (render.build_desk_page(Path(BASE) / 'assets/desk/empty/data')[1] if dev
                 else desk_file.read_text(encoding='utf-8'))
-        decoder = json.JSONDecoder()
-        runtime = decoder.raw_decode(page.split('const DESK_RUNTIME = ', 1)[1])[0]
-        content = decoder.raw_decode(page.split('const DESK_DATA = ', 1)[1])[0]
-        old = '干活 照镜 完整事脉 今昔对答 成功配方 想法坟场 群聊剧场 镜中来信 开新坑 查旧账 落盘 收口 闭环 snapshot msg_id'.split() + ['蓝 2']
-        # 不把用户原话误判为界面文案。
-        ui = re.sub(r'^const DESK_DATA = .*$', '', page, flags=re.M)
-        terms = [word for word in old if word in ui]
-        external = re.search(r'''(?:src|href)\s*=\s*['"]https?://|url\(\s*['"]?https?://|@import|fetch\(['"]https?://''', ui, re.I)
-        safe = runtime == {'mode': 'static'} and 'X-WM-Token' not in page and "connect-src 'none'" in ui
-        complete = {'periods', 'chronicle', 'memory', 'perspectives', 'letters'} <= content.keys()
-        check('行动复盘离线页', safe and complete and not terms and not external,
-              '零外联、零令牌、零淘汰词，双态数据齐全' if safe and complete and not terms and not external
-              else f'安全:{safe} 数据齐全:{complete} 外联:{bool(external)} 淘汰词:{terms}')
+        ok, detail = validate_offline_page(page)
+        check('行动复盘离线页', ok, detail)
     except (OSError, ValueError, TypeError, IndexError, KeyError) as exc:
         check('行动复盘离线页', False, str(exc))
 elif not dev:
@@ -148,6 +308,7 @@ required_refs = [
     'references/distill-report-protocol.md',
     'references/review-session-protocol.md',
     'references/writeback-protocol.md',
+    'references/web-memory-import.md',
     'scripts/wm.py',
 ]
 for f in required_refs:
@@ -172,17 +333,6 @@ try:
     check('skill layers 零真实数据', not leak, '清单全空，安全' if not leak else '清单混入真实数据: %s' % leak)
 except Exception as e:
     check('skill layers 零真实数据', False, str(e)[:80])
-
-def finish():
-    fails = sum(mark == FAIL for mark, _, _ in results)
-    warns = sum(mark == WARN for mark, _, _ in results)
-    for mark, name, detail in results:
-        print(' %s %-16s %s' % (mark, name, detail))
-    print('结果: %d 通过 / %d 警告 / %d 失败' % (len(results) - fails - warns, warns, fails))
-    if fails:
-        sys.exit(1)
-    print('结论: ' + ('出厂静态检查通过' if dev else '严格模式通过' if strict else '检查通过'))
-
 
 if dev:
     finish()
@@ -621,30 +771,24 @@ for name in ('desk_overrides.json', memory.MEMORY, memory.LETTERS, memory.REPORT
         except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
             check(name, False, str(exc))
 
+# 全量检查里若已有私人信箱，再按来信规则复核每封未移出的来信。
+if (Path(DATA) / memory.LETTERS).exists():
+    try:
+        verified = memory.verify_saved_letters(home)
+        failed = [row for row in verified if not row['ok']]
+        if failed:
+            detail = '；'.join(
+                '%s：%s' % (row.get('letter_id') or '来信', '，'.join(row.get('errors') or ['核验失败']))
+                for row in failed)
+            check('来信严格验真', False, detail)
+        else:
+            check('来信严格验真', True, '已核验 %d 封未移出来信' % len(verified))
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        check('来信严格验真', False, str(exc))
+
 # ===== 17. 浏览器全页加载（--web）=====
 if args.web:
-    if not desk_file.is_file():
-        check('浏览器全页加载', False, '缺少 desk.html，请先运行 python scripts/render.py all。')
-        finish()
-    try:
-        from playwright.sync_api import sync_playwright
-        errs = []
-        with sync_playwright() as pw:
-            b = pw.chromium.launch()
-            pg = b.new_page()
-            pg.on('pageerror', lambda e: errs.append(str(e)[:80]))
-            pg.on('console', lambda m: errs.append(m.text[:80]) if m.type == 'error' else None)
-            pg.goto(desk_file.as_uri())
-            if not pg.locator('#ranges button').count():
-                errs.append('行动页未初始化')
-            pg.locator('#mirrorTab').click()
-            if pg.locator('#mirror [role=tab]').count() != 6:
-                errs.append('缺少复盘标签')
-            b.close()
-        detail = '1 页双态零JS错误'
-        check('浏览器全页加载', not errs, detail if not errs else str(errs[:2]))
-    except ImportError:
-        check('浏览器全页加载', None, 'playwright 未装，跳过')
+    run_web_check(desk_file)
 else:
     check('浏览器全页加载', None, '跳过（--web 开启）')
 

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import hashlib
+import math
 import tempfile
 import time
 from contextlib import contextmanager
@@ -14,6 +15,144 @@ from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 
+# 本地时区：单测可注入固定时区（例如 datetime.timezone(datetime.timedelta(hours=8))）；
+# None 表示跟随系统本地时区。提取、写信底料和前后文排序共用这一套口径。
+LOCAL_TZ = None
+UTC8 = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def resolve_local_tz(tz=None):
+    """返回解析时间用的本地时区；显式参数优先，其次模块常量 LOCAL_TZ，最后跟随系统。"""
+    zone = LOCAL_TZ if tz is None else tz
+    if zone is not None:
+        return zone
+    return datetime.datetime.now().astimezone().tzinfo
+
+
+def parse_local_time(ts, tz=None):
+    """把秒/毫秒时间戳或 ISO-8601 字符串换算成本地时区 datetime；无具体时刻返回 None。
+
+    支持带 Z、带 +08:00 偏移、不带时区（按本地墙上时间）的 ISO 时间，以及秒级/毫秒级
+    数值时间戳（毫秒按 > 1e12 识别）。只有日期的字符串不当作具体时刻，返回 None。
+    """
+    if ts is None or isinstance(ts, bool):
+        return None
+    zone = resolve_local_tz(tz)
+    if isinstance(ts, datetime.datetime):
+        try:
+            return ts.astimezone(zone) if ts.tzinfo is not None else ts.replace(tzinfo=zone)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(ts, (int, float)):
+        seconds = float(ts)
+        if not math.isfinite(seconds) or seconds < 0:
+            return None
+        if seconds > 1e12:
+            seconds /= 1000.0
+        try:
+            return datetime.datetime.fromtimestamp(seconds, tz=zone)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(ts, str):
+        s = ts.strip()
+        if not s:
+            return None
+        if re.fullmatch(r'\d+(?:\.\d+)?', s):
+            return parse_local_time(float(s), zone)
+        # 只有日期没有时刻的字符串不参与小时统计，避免把零点当成凌晨。
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', s):
+            return None
+        iso = s[:-1] + '+00:00' if s.endswith(('Z', 'z')) else s
+        try:
+            parsed = datetime.datetime.fromisoformat(iso)
+        except ValueError:
+            return None
+        if parsed.tzinfo is not None:
+            try:
+                return parsed.astimezone(zone)
+            except (OverflowError, OSError, ValueError):
+                return None
+        # 不带时区的 ISO 时间按本地墙上时间处理。
+        return parsed.replace(tzinfo=zone)
+    return None
+
+
+def precise_local_datetime(row, tz=None):
+    """返回可信的本地精确时刻；只有日期、推断日期或文件修改时间日期不当作精确实时。
+
+    row 可以是含 ts/date_confidence 的记录，也可以是单独的时间戳值。
+    """
+    if not isinstance(row, dict):
+        return parse_local_time(row, tz)
+    confidence = str(row.get('date_confidence') or '').strip().lower()
+    if confidence in ('inferred', 'file_mtime', 'estimated'):
+        return None
+    return parse_local_time(row.get('ts'), tz)
+
+
+def precise_timestamp(row, tz=None):
+    """返回可信精确时刻的 UTC epoch 秒数；没有精确时刻返回 None。"""
+    parsed = precise_local_datetime(row, tz)
+    if parsed is None:
+        return None
+    try:
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def effective_local_date(row, tz=None):
+    """统一日期口径：优先用可信精确 ts 换算成本地日期，缺失时才退回 date 字段。"""
+    if not isinstance(row, dict):
+        row = {'ts': row}
+    parsed = precise_local_datetime(row, tz)
+    if parsed is not None:
+        return parsed.date().isoformat()
+    raw = row.get('date')
+    if isinstance(raw, str):
+        value = raw.strip()
+        if valid_date(value):
+            return value
+        parsed = parse_local_time(value, tz)
+        if parsed is not None:
+            return parsed.date().isoformat()
+    return ''
+
+
+def sortable_timestamp(row, tz=None):
+    """统一时间排序键（UTC epoch 秒）：优先精确 ts，缺失时退回 date 当天本地零点。"""
+    epoch = precise_timestamp(row, tz)
+    if epoch is not None:
+        return epoch
+    day = effective_local_date(row, tz)
+    if day:
+        try:
+            midnight = datetime.datetime.combine(
+                datetime.date.fromisoformat(day), datetime.time.min, tzinfo=resolve_local_tz(tz))
+            return midnight.timestamp()
+        except (OverflowError, OSError, ValueError):
+            pass
+    return 0.0
+
+
+def local_date(ts, tz=None):
+    """把原始时间戳或 ISO 时间换算成本地日期（YYYY-MM-DD）；无法解析返回空串。"""
+    if ts is None or isinstance(ts, bool):
+        return ''
+    if isinstance(ts, str):
+        s = ts.strip()
+        if valid_date(s):
+            return s
+        parsed = parse_local_time(s, tz)
+        return parsed.date().isoformat() if parsed is not None else ''
+    if isinstance(ts, (int, float)):
+        parsed = parse_local_time(ts, tz)
+        return parsed.date().isoformat() if parsed is not None else ''
+    if isinstance(ts, datetime.datetime):
+        parsed = parse_local_time(ts, tz)
+        return parsed.date().isoformat() if parsed is not None else ''
+    return ''
+
 
 def make_msg_id(agent, role, date, sid, seq, msg):
     prefix = 'a_' if role in ('assistant', 'ai', 'a') else 'u_'
@@ -21,16 +160,126 @@ def make_msg_id(agent, role, date, sid, seq, msg):
     return prefix + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
 
 
+def _normalized_message(text):
+    return ' '.join((text or '').split())
+
+
+def session_identity(row):
+    sid = row.get('sid') or row.get('session_id')
+    if sid:
+        return ('sid', str(sid))
+    return ('proj', str(row.get('proj') or row.get('project') or ''))
+
+
+def _precise_ts_token(row):
+    """返回可信精确时间戳的原始记号；缺失或推断日期返回空串。"""
+    if not isinstance(row, dict):
+        return ''
+    ts = row.get('ts')
+    confidence = str(row.get('date_confidence') or '').strip().lower()
+    if confidence in ('inferred', 'file_mtime', 'estimated') or ts is None or isinstance(ts, bool):
+        return ''
+    if isinstance(ts, str):
+        value = ts.strip()
+        return value if value and parse_local_time(value) is not None else ''
+    return str(ts) if parse_local_time(ts) is not None else ''
+
+
+def has_turn_order(row):
+    """是否带有稳定轮次序 turn_seq（提取器写入的单文件事件序号）。"""
+    if not isinstance(row, dict):
+        return False
+    turn = row.get('turn_seq')
+    return turn is not None and not isinstance(turn, bool)
+
+
+def message_identity(row):
+    """返回消息的精确身份记号：优先精确 ts，其次稳定源事件序号；都没有返回空串。"""
+    if not isinstance(row, dict):
+        return ''
+    ts_token = _precise_ts_token(row)
+    if ts_token:
+        return ts_token
+    if has_turn_order(row):
+        source = row.get('source_file') or row.get('source_name') or ''
+        return 'evt:%s#%s' % (source, row.get('turn_seq'))
+    return ''
+
+
+def exact_identity(row):
+    """有精确时间或稳定事件身份时的合并/去重键；无法确定精确身份返回 None。"""
+    from _registry import norm_agent
+    token = message_identity(row)
+    if not token:
+        return None
+    return (norm_agent(row.get('agent') or row.get('source')), session_identity(row),
+            token, _normalized_message(row.get('msg')))
+
+
+def batch_exact_identities(rows):
+    """按给定顺序为一整批记录生成精确身份键列表（与 rows 等长，无法确定精确身份的位置为 None）。
+
+    同会话同时间同正文的多轮真实短答用出现序号区分，不再被误当重复吞掉；
+    同一事件的重复副本（缺轮次序或 turn_seq 相同）共用同一序号，重复导入保持幂等；
+    序号按批内出现顺序分配，源文件前面补了更早记录导致 turn_seq 整体平移时仍能对齐。
+    """
+    from _registry import norm_agent
+    rows = list(rows)
+    result = [None] * len(rows)
+    states = {}
+    for pos, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        base = exact_identity(row)
+        if base is None:
+            continue
+        if not _precise_ts_token(row):
+            # 缺精确 ts 时身份记号已含源文件与 turn_seq，重复副本自然共用同一身份。
+            result[pos] = base + (0,)
+            continue
+        state = states.get(base)
+        if state is None:
+            state = {'occurrences': [], 'turns': {}}
+            states[base] = state
+        turn = row.get('turn_seq') if has_turn_order(row) else None
+        if turn is not None and turn in state['turns']:
+            index = state['turns'][turn]
+        elif turn is not None and state['occurrences'] and state['occurrences'][0] is None:
+            # 旧记录缺 turn_seq 时占第 0 条，后续首个带轮次序的记录归入同一序号。
+            index = 0
+            state['occurrences'][0] = turn
+            state['turns'][turn] = 0
+        elif turn is None:
+            if not state['occurrences']:
+                state['occurrences'].append(None)
+            index = 0
+        else:
+            index = len(state['occurrences'])
+            state['occurrences'].append(turn)
+            state['turns'][turn] = index
+        result[pos] = base + (index,)
+    return result
+
+
+def fallback_identity(row):
+    """旧记录缺精确时间时退回 (agent, sid/proj, date, norm_text)。"""
+    from _registry import norm_agent
+    return (norm_agent(row.get('agent') or row.get('source')), str(row.get('date') or ''),
+            session_identity(row), _normalized_message(row.get('msg')))
+
+
 def make_msg_fingerprint(source, session_id, timestamp, text):
-    key = [source, session_id, timestamp, ' '.join((text or '').split())]
+    key = [source, session_id, timestamp, _normalized_message(text)]
     raw = json.dumps(key, ensure_ascii=False, separators=(',', ':'))
     return 'fp_' + hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
 
 
 def message_fingerprint(row):
     from _registry import norm_agent
+    sid = row.get('sid') or session_identity(row)[1]
+    token = message_identity(row) or str(row.get('date') or '')
     return row.get('msg_fp') or make_msg_fingerprint(
-        norm_agent(row.get('agent')), row.get('sid') or '', row.get('ts') or row.get('date'), row['msg'])
+        norm_agent(row.get('agent') or row.get('source')), sid, token, row.get('msg') or '')
 
 
 def msg_id_aliases_path(home):
@@ -186,25 +435,103 @@ def corpus_path(data):
 
 
 def corpus_key(row):
-    from _registry import norm_agent
-    sid = row.get('sid') or row.get('session_id')
-    session = ('sid', sid) if sid else ('proj', row.get('proj') or row.get('project') or '')
-    return (norm_agent(row.get('agent') or row.get('source')), str(row.get('date') or ''), session,
-            re.sub(r'\s+', '', row.get('msg') or ''))
+    exact = exact_identity(row)
+    if exact is not None:
+        return ('id',) + exact
+    return ('fb',) + fallback_identity(row)
+
+
+def compress_msg_id_aliases(aliases, valid_ids):
+    """压缩并校验别名链：只保留最终指向本次实际存在主编号的别名。"""
+    raw = {key: value for key, value in (aliases or {}).items()
+           if isinstance(key, str) and key and isinstance(value, str) and value}
+    valid = {str(x) for x in (valid_ids or ()) if isinstance(x, str) and x}
+    result = {}
+    for key in raw:
+        if key in valid:
+            continue
+        current = raw[key]
+        seen = {key}
+        ok = True
+        for _ in range(64):
+            if current in valid:
+                break
+            if current in seen:
+                ok = False
+                break
+            seen.add(current)
+            nxt = raw.get(current)
+            if not isinstance(nxt, str) or not nxt or nxt == current:
+                ok = False
+                break
+            current = nxt
+        if ok and current in valid and current != key:
+            result[key] = current
+    return result
+
+
+def _alias_mid(mid, primary, aliases):
+    if isinstance(mid, str) and mid and isinstance(primary, str) and primary and mid != primary:
+        aliases[mid] = primary
 
 
 def unique_messages(rows, aliases):
-    kept = {}
-    for row in rows:
-        key = corpus_key(row)
-        mid = row.get('msg_id')
-        if key in kept:
-            if mid and kept[key] and mid != kept[key]:
-                aliases[mid] = kept[key]
+    """保留同一会话里不同时间/事件的多轮短答，旧记录缺时间时只在唯一匹配时合并。"""
+    rows = list(rows)
+    entries = []
+    exact_map = {}
+    fallback_rows = {}
+    identities = batch_exact_identities(rows)
+    for pos, (row, exact) in enumerate(zip(rows, identities)):
+        if not isinstance(row, dict):
             continue
-        kept[key] = mid
-        yield row
+        if exact is not None:
+            entry = exact_map.get(exact)
+            if entry is None:
+                entry = {'row': row, 'pos': pos, 'ids': []}
+                exact_map[exact] = entry
+                entries.append(entry)
+            else:
+                _alias_mid(row.get('msg_id'), entry['row'].get('msg_id'), aliases)
+            if row.get('msg_id'):
+                entry['ids'].append(row.get('msg_id'))
+            continue
+        fallback_rows.setdefault(fallback_identity(row), []).append((pos, row))
 
+    precise_by_fallback = {}
+    for entry in entries:
+        precise_by_fallback.setdefault(fallback_identity(entry['row']), []).append(entry)
+
+    for fb, items in fallback_rows.items():
+        precise = precise_by_fallback.get(fb, [])
+        if len(precise) == 1:
+            target = precise[0]
+            for _, row in items:
+                _alias_mid(row.get('msg_id'), target['row'].get('msg_id'), aliases)
+                if row.get('msg_id'):
+                    target['ids'].append(row.get('msg_id'))
+            continue
+        # 没有精确记录（旧库重复副本）或存在多条精确记录无法唯一匹配时，
+        # 旧记录自身只保留一份，不错误并进任何一条不同时间的记录。
+        first_pos, first_row = items[0]
+        entry = {'row': first_row, 'pos': first_pos, 'ids': []}
+        if first_row.get('msg_id'):
+            entry['ids'].append(first_row.get('msg_id'))
+        for _, row in items[1:]:
+            _alias_mid(row.get('msg_id'), first_row.get('msg_id'), aliases)
+        entries.append(entry)
+
+    entries.sort(key=lambda item: item['pos'])
+    yielded = set()
+    for entry in entries:
+        row = entry['row']
+        # 同一条主记录只输出一次
+        mid = row.get('msg_id')
+        if isinstance(mid, str) and mid and mid in yielded:
+            continue
+        if isinstance(mid, str) and mid:
+            yielded.add(mid)
+        yield row
 
 def ledger_error(path, bad, detail):
     return ValueError(f'{path} {detail}（坏行数：{bad}）。账本不完整，无法保证排除旧事实，请先修复。')
@@ -549,13 +876,13 @@ def is_clean_utterance(msg):
 
 def topic(r):
     """从 proj 字段抽取归一化可读主题名：
-    兼容 Claude/WorkBuddy/CatPaw 的盘符编码目录（如 E--agent-blue-skillhub、C--Users-foo-bar）
-    与普通路径（E:\\agent\\blue-skillhub），避免同一项目跨工具被拆成不同主题。"""
+    兼容 Claude/WorkBuddy/CatPaw 的盘符编码目录（如 D--work-demo-app、C--Users-foo-bar）
+    与普通路径（D:\\work\\demo-app），避免同一项目跨工具被拆成不同主题。"""
     p = (r.get('proj') or '').replace('\\', '/').strip()
     if not p:
         return '(none)'
     seg = p.rstrip('/').split('/')[-1]
-    # 剥离 Windows 盘符路径编码前缀：如 E--agent-blue-skillhub / c--Users-xxx-agent-demo
+    # 剥离 Windows 盘符路径编码前缀：如 D--work-demo-app / c--Users-xxx-work-demo
     m_drive = re.match(r'^[a-zA-Z]--(.+)$', seg)
     if m_drive:
         rest = m_drive.group(1)
@@ -589,6 +916,85 @@ def valid_date(value):
         return bool(re.fullmatch(r'\d{4}-\d{2}-\d{2}', value))
     except (TypeError, ValueError):
         return False
+
+
+# ===== 动作完成/交付与第三方主语统一判断（desk / antiloop / chronicle 共用） =====
+
+_ACTION_SHIP_RE = re.compile(
+    r'考试|考完|模考|交卷|成绩|分数|投递|投了|简历|面试|笔试|(?<![a-z])offer(?![a-z])|'
+    r'上线|发版|发布|内测|公测|开播|用户反馈|成交|付费|变现|投稿', re.I)
+_ACTION_THIRD_PARTY_NAMES = (
+    r'妈妈|爸爸|爸妈|父母|爸|妈|老婆|老公|对象|男朋友|女朋友|伴侣|孩子|儿子|女儿|娃|宝宝|'
+    r'爷爷|奶奶|外公|外婆|姥姥|姥爷|哥哥|姐姐|弟弟|妹妹|室友|邻居|亲戚|老师|领导|老板|客户|'
+    r'同事|同学|朋友|别人|人家|其他人|他人|他们|她们|大家|有人|网友|博主|作者|对方|他|她')
+_ACTION_LEAD = (
+    r'(?:(?:今天|昨天|前天|昨晚|今晚|刚才|刚刚|最近|上周|这周|周末|那天|当时|今年|去年|明年|'
+    r'月底|月初|早上|上午|中午|下午|晚上|凌晨|在[^，,。；;！!\n\s]{1,4})\s*[,，、]?\s*){0,2}')
+_ACTION_THIRD_PARTY_RE = re.compile(
+    r'(?:^|[，,。；;：:！!\n\s])' + _ACTION_LEAD +
+    r'(?:我(?:的)?|你(?:的)?)?(?:' + _ACTION_THIRD_PARTY_NAMES + r')'
+    r'(?:(?:也|又|已经|已|刚|刚刚|终于|昨天|今天|都)\s*)*'
+    r'(?:(?:说|表示|称|提到|宣称|声称|转述|透露)(?:过)?\s*[，,：:]?\s*(?:已经|已)?\s*)?'
+    r'(?:(?:把|将)\s*[^，,。；;！!\n]{0,12}?\s*)?'
+    r'(?:完成|做完|写完|写好|做好|做出来|写出来|画出来|发布|上线|发版|内测|公测|开播|成交|付费|投稿|投递|'
+    r'拿到|收到|通过|考完|考了|成功|做出了|搞定了?|实现了|写了|画了)', re.I)
+_ACTION_TRANSITION_RE = re.compile(
+    r'没(?:想到|料到|成想|白费|白做|白干|白忙|白跑|白熬|白折腾|白努力|白写|白学|白练|白花)')
+_ACTION_SPLIT_RE = re.compile(
+    r'[，,。；;！!\n]|(?:但(?:是)?|不过|然而|可是|却)|' + _ACTION_TRANSITION_RE.pattern)
+_ACTION_NOT_RESULT_RE = re.compile(
+    r'[?？]|怎么|如何|能不能|是不是|行不行|帮我整理|请问|准备|打算|计划|下周|明天|整理资料|想做|'
+    r'还没|尚未|没有|没|未|别|不要|不想|不能|不打算|不发|不投|不交|不做|算了|先不|还要|还得|未来|吗\s*$|'
+    r'不(?:再|去|过|做|进行|正式|直接|马上|准备|开始)*\s*(?:' + _ACTION_SHIP_RE.pattern + ')', re.I)
+_ACTION_NOT_OWN_RE = re.compile(
+    r'[?？]|[吗呢么吧嘛][啊呀。！!\s]*$|难道|岂不是|莫非|到底|是否|何时|什么时候|为什么|哪[个里种项]|'
+    r'如果|假如|假设|要是|倘若|万一|一旦|只要|即使|即便|的话|等到|等我|预计|预期|希望|将要|即将|争取|'
+    r'打算|计划|准备|下周|明天|下个月|将于|想要|快要|就要|应该|尚未|并非|不是|不算|不曾|'
+    r'别人|人家|其他人|他人|他们|她们|[他她](?:的|说|已|刚)|同事|朋友|听说|据说|据报道|例如|举例|案例|'
+    r'说[过了]?\s*[:：]?\s*[“「"]?(?:已经|已)|(?<!我)(?<!我们)(?<!自己)的(?:项目|产品|应用|网站|程序|插件)')
+_ACTION_CODE_RESULT_RE = re.compile(
+    r'[`{}=]|\b(?:INFO|WARN(?:ING)?|DEBUG|ERROR|TRACE|SUCCESS|LOG)\b|日志[：:]|'
+    r'^\s*(?:#|//|\$|>|\d{2}:\d{2}:\d{2}|return\b|echo\b)|[A-Za-z_]\w*\s*\(', re.I | re.M)
+_ACTION_EXERCISE_RE = re.compile(
+    r'下列|以下哪|以下关于|单选题?|多选题?|选择题|题干|选项|参考答案|正确答案|题目解析|'
+    r'选(?:择)?\s*[A-DＡ-Ｄ](?![a-z])|(?<![A-Za-z])[(（]?[A-DＡ-Ｄ](?:[.．、：）)]|:(?![\\/]))', re.I)
+
+
+def mask_action_transitions(text):
+    """把“没想到/没白费”等转折短语换成停顿，避免把转折误当成否定完成。"""
+    return _ACTION_TRANSITION_RE.sub('，', text or '')
+
+
+def third_party_result(text):
+    """检测第三方主语做出的完成/交付动作（允许“今天妈妈…”“昨天同事…”这类前置词）。"""
+    return bool(_ACTION_THIRD_PARTY_RE.search(mask_action_transitions(text)))
+
+
+def action_not_result(text):
+    """统一判断未来计划、否定、疑问或非完成表述，已排除转折短语。"""
+    return bool(_ACTION_NOT_RESULT_RE.search(mask_action_transitions(text)))
+
+
+def is_shipped_action(text):
+    """统一判断是否用户本人已经做出的对外交卷/完成动作。"""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if (_ACTION_EXERCISE_RE.search(text) or _ACTION_CODE_RESULT_RE.search(text)
+            or _ACTION_NOT_OWN_RE.search(text)):
+        return False
+    masked = mask_action_transitions(text)
+    for part in _ACTION_SPLIT_RE.split(masked):
+        part = part.strip()
+        if not part:
+            continue
+        if (_ACTION_EXERCISE_RE.search(part) or _ACTION_CODE_RESULT_RE.search(part)
+                or _ACTION_NOT_OWN_RE.search(part) or _ACTION_NOT_RESULT_RE.search(part)):
+            continue
+        if third_party_result(part):
+            continue
+        if _ACTION_SHIP_RE.search(part):
+            return True
+    return False
 
 
 def extract_personal_phrases(rows, top_n=30, min_count=3, min_days=2):

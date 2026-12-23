@@ -1,7 +1,7 @@
 # 检索、记录与写回协议（2.0 · 命令总表）
 
 > 本文件汇总两件事：**日常翻查原话**（`wm.py ctx` / `wm.py vec` / 字面检索）与**全部本地记录的命令入口**（`wm.py` 所有真实子命令、参数、边界）。
-> 触发场景：用户明确询问自己说过的话；明确要求记住要做的事、更新承诺状态、记下或更正事实/决定、更新反差账、管理成长主题、确认暂缓或立下/结算方向；或要求纠正来龙去脉、处理搁置想法、管理 AI 记忆卡、收藏阶段来信、手动同步、打开本机页面。
+> 触发场景：用户明确询问自己说过的话；明确要求记住要做的事、更新承诺状态、记下或更正事实/决定、更新反差账、管理成长主题、确认暂缓或立下/结算方向；或要求纠正来龙去脉、处理搁置想法、管理 AI 记忆卡、核验或收藏年度朋友长信和阶段来信、手动同步、打开本机页面。
 > 边界：普通开发中随口说"我要改个接口""这功能做完了"**不是记账请求**，不触发本协议。**所有 JSONL 账本一律走命令，禁止手写或手改 JSONL**；命令自动校验 JSON 完整性并拦截坏行。`data/report_evidence.json` 按 `references/distill-report-protocol.md` 写入并由 `check_quotes.py` 核验。
 
 ## `wm.py` 2.0 子命令总览
@@ -23,7 +23,8 @@
 | `story` | 来龙去脉事项的查看与永久纠错（含撤销） |
 | `shelved` | 搁置想法：查看、放下、转入当前计划 |
 | `memory` | 分场景 AI 记忆卡：查看、新增、勾选、修改、划掉/恢复、导出 |
-| `letter` | 阶段来信私人信箱：查看、收藏、移出、恢复、记下反驳 |
+| `letter` | 年度朋友长信、阶段来信与私人信箱。整理材料、核验引文、查看、收藏、移出、恢复、记下反驳 |
+| `web-prompt` | 输出网页助手补充记忆提示词：`web-prompt [--save <path>]`；stdout 提示词正文不含本机绝对路径，保存目录放在 CLI stderr/`--help` 外围提示中，复制提示词给网页 AI 后把文档放 `<数据根>/imports/web-notes/`（支持 `.md` / `.json` / `.txt`，只读参考，不做原话） |
 | `open` | 打开仅本机 `127.0.0.1` 的「行动 ⇄ 复盘」实时页面 |
 | 辅助 | `bind` 绑定数据根、`progress` 初始化/更新断点、`corr` 纠正记录 |
 
@@ -42,7 +43,7 @@
 | 你说过的原话（主力） | `data/corpus_dedup.jsonl`（2.0 提取同时写 `data/user_messages.jsonl`） | `{agent, date, proj, sid, msg, msg_id, seq}` |
 | 按会话看前因后果 | `data/sessions.jsonl` | 会话起止日期、实质摘要、AI 收尾结论 |
 | 确认过的事实/更正 | `data/user_writebacks.jsonl` | 显式写回记录（已被 `supersedes` 顶替的旧条不生效） |
-| 某句话的完整上下文 | `python scripts/wm.py ctx <msg_id 或 sid> [YYYY-MM-DD] [--agent 工具] [--around 15 | --all]` | 默认展示目标前后各 15 轮；`--all` 展开整场会话；支持 `msg_id` 别名与指纹解析；旧记录缺顺序号会提示"无法确认实际对应关系"，不把并列两句硬配成一问一答 |
+| 某句话的完整上下文 | `python scripts/wm.py ctx <msg_id 或 sid> [YYYY-MM-DD] [--agent 工具] [--around 15 | --all]` | 默认展示目标前后各 15 轮；`--all` 展开整场会话；支持 `msg_id` 别名与指纹解析；单文件内优先按共享事件序号 `turn_seq` 排序，跨文件会话按统一精确时间（UTC epoch）排序，同一文件内按 `turn_seq` 排；跨文件同一时刻、缺时间或新旧混合无法唯一确定先后时，会在返回记录标记 `order_uncertain` 并在 `wm.py ctx` 提示，不把并列两句硬配成一问一答；返回项同时保留 `date_confidence` 与 `date_label`（估算日期为“约 YYYY-MM-DD”） |
 | AI 当时回复了什么 | `data/ai_messages.jsonl` | 按 `sid` 关联查 |
 | 个人高频表达指纹 | `data/stats_fingerprint.json` | 真实动态挖掘的口头禅与跨天分布 |
 
@@ -230,7 +231,7 @@ python scripts/wm.py bet settle <id> <continue|pivot|drop> --result "真实成�
 python scripts/wm.py audit [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--theme <id>] [--json]
 ```
 
-对照投递、投稿、发版、反馈等外部结果线索，和换工具、重排计划、搭系统等准备线索；同时汇总各主题被提到多少次、每月有哪些新方向线索、超期未结算的方向验真卡、到期的封存事项。**数字只算命中关键词和主题的消息**（"还没投稿"也含"投稿"；一条消息还可能属于两个主题），不能拿次数算工时、精力分配或给自己打分，必须回看原句上下文并结合用户补充判断；只摆线索，不贴"瞎折腾""拖延"标签。
+对照投递、投稿、发版、反馈等外部结果线索，和换工具、重排计划、搭系统等准备线索；同时汇总各主题被提到多少次、每月有哪些新方向线索、超期未结算的方向验真卡、到期的封存事项。**数字只算命中关键词和主题的消息**（"还没投稿"也含"投稿"；一条消息还可能属于两个主题），不能拿次数算工时、精力分配或给自己打分，必须回看原句上下文并结合用户补充判断；只摆线索，不贴"瞎折腾""拖延"标签。行动复盘、`audit` 与来龙去脉共用同一套完成判断：允许前置时间/地点词的第三方主语（如“今天妈妈发布了新书”“昨天同事上线了”）不算本人完成，“没想到”“没白费”等转折短语不会被误当成否定完成，第三方主语被排除后也不会再靠单独完成词判回“已完成”。
 
 ---
 
@@ -299,15 +300,15 @@ python scripts/wm.py open [--port 0] [--no-browser]
 ```
 
 - 只监听 `127.0.0.1`（`--port 0` 自动找空闲端口，`--no-browser` 只显示地址不弹浏览器），页面与脚本零外联；写入请求必须带页面当次随机令牌并校验来源。不提供目录浏览或任意文件下载。
-- 页面分左右两态：**行动**（揭纸去掉准备只看真正交出去或有进展的结果、挑两件对比准备与交卷次数、按 7 天/本月/90 天/今年/全部或自选日期切换、管理当前计划、暂缓清单、新想法评估、AI 记忆卡）与**复盘**六章（来龙去脉、观点变化、有效做法、搁置想法、AI 视角、阶段来信）。
-- 页面里可直接操作：新增/结算计划、新增/恢复/放下暂缓事项、新想法评估并入暂缓或立计划、新增/修改/勾选/划掉 AI 记忆卡、纠错来龙去脉（合并/拆分/改总结/移出结果/撤销）、处理搁置想法、对阶段来信记下反驳或移出/恢复、点开证据卡片看原话并展开前后文、手动同步变动、导出离线单页。
+- 页面分左右两态：**行动**（揭纸去掉准备只看真正交出去或有进展的结果、挑两件对比准备与交卷次数、按 7 天/30 天/本月/90 天/今年/全部或自选日期切换、管理当前计划、暂缓清单、新想法评估、AI 记忆卡）与**复盘**六章（来龙去脉、观点变化、有效做法、搁置想法、AI 视角、阶段来信）。
+- 页面里可直接操作：新增/结算计划、新增/恢复/放下暂缓事项、新想法评估并入暂缓或立计划、新增/修改/勾选/划掉 AI 记忆卡、纠错来龙去脉（合并/拆分/改总结/移出结果/撤销）、处理搁置想法、对收藏的信记下反驳或移出并撤销、点开证据卡片看原话并展开前后文、手动同步变动、导出离线单页。
 - 页面里的改动写入与命令行同一批本地记录。离线导出入口是日期选择弹窗里的「导出当前区间的离线版」或运行 `python scripts/render.py all`（本机页面也提供 `/api/export`），导出**只读离线单页**：静态模式、零令牌、零外联、不带内部编号；离线页里的修改只做预览，不写回记录。再次打开可能需重新点击「展开 AI 视角」等按需读取内容。
 
 ---
 
 ## 十三、分场景 AI 记忆卡 `memory`
 
-四个场景：`general`（通用习惯）、`coding`（编程偏好）、`writing`（写作风格）为私人记忆卡；`public`（公开名片）是**独立只读层**，只读 `data/layers/public.md`，不存放在 `memory_cards.json`，与私人账本、阶段来信、原话物理隔离。
+四个场景：`general`（通用习惯）、`coding`（编程偏好）、`writing`（写作风格）为私人记忆卡；`public`（公开名片）是**独立只读层**，只读 `data/layers/public.md`，不存放在 `memory_cards.json`，与私人账本、两类来信、原话物理隔离。
 
 ```text
 python scripts/wm.py memory list [--scene <general|coding|writing|public>]
@@ -319,28 +320,56 @@ python scripts/wm.py memory export --scene <general|coding|writing|public>
 ```
 
 - 私人卡片存 `data/memory_cards.json`（不手改）；`add` 只接受三个私人场景；`toggle` 勾选/取消；`edit` 修改；`dismiss` 划掉、加 `--restore` 恢复。
-- 公开名片只读：尝试新增/修改/勾选 `public` 场景会报「公开名片只读，请在 public.md 中修改」；要改只能由用户编辑 `data/layers/public.md`（普通独立文件，不接受链接）。
+- 公开名片空态可由用户在页面审阅通用草稿并明确确认后创建：`public.md` 还没有任何条目时，页面给出通用写法草稿，用户确认可公开后才写入 `data/layers/public.md`；一旦已有内容就只读，尝试新增/修改/勾选 `public` 场景会报「公开名片只读，请在 public.md 中修改」，只能由用户自己编辑该普通独立文件（不接受链接）。
 - `export` 输出 Markdown，仅包含该场景里**已勾选且未划掉**的条目；`--scene public` 只导出公开名片条目并做敏感信息打码。页面里可「下载打码文本」或「复制所选内容」。
 - 卡片来源与排除规则：带来源的卡片若来源已排除或引用失效会自动隐藏；读取/导出时按脱敏清单替换敏感词；公开名片绝不读取私人卡片。
 
 ---
 
-## 十四、阶段来信 `letter`
+## 十四、年度朋友长信、阶段来信和私人信箱 `letter`
 
-阶段来信默认在对话里纯文本回复；只有用户在当次明确点头收藏后，才存入本机私人信箱 `data/letters_inbox.jsonl`：
+### 先只读整理和核验
+
+```text
+python scripts/wm.py letter pack [--year YYYY | --from YYYY-MM-DD --to YYYY-MM-DD] [--as-of YYYY-MM-DD] [--json]
+python scripts/wm.py ctx <msg_id>
+python scripts/wm.py letter verify --kind annual --title "信题" --date YYYY-MM-DD --body-file <path|-> [--year YYYY | --from YYYY-MM-DD --to YYYY-MM-DD] --anchor "原话|msg_id" [--anchor "另一句原话|msg_id"] [--json]
+python scripts/wm.py web-prompt [--save <path>]
+```
+
+- `pack` 默认读全部可见原话。指定年份，或按起止日期取材，不能混用。起止日都算，允许只设一端。`--as-of` 再限制原话的最晚日期；只传 `--year <当前年>` 且未传 `--as-of` 时默认截断到当前本地日期，不把未来月份算成缺失月。JSON 输出同时给出 `requested_range` 与 `effective_range`，`range` 保持请求范围口径。
+- `pack` 的纯文本开头固定是「数据覆盖与透明说明」和「必须先看的历史更正与禁提清单」两块（原防踩雷底账提前置顶）：先看采集体检（发现文件数、成功读取条数、跳过文件/会话数与原因、各来源最早/最晚日期）、估算日期条数、更正与禁提清单，再看节奏与候选。`date_confidence` 不是 `exact` 的记录在覆盖里单列为 `estimated_date_count`，候选和输出里标“约 YYYY-MM-DD”，明确不可用估算日期断言某天转折；候选保留未经空格压缩的 `quote` / `quote_raw`（已脱敏），含连续空格的原文可直接复制核验，前后文同时带 `date_confidence` 与 `date_label`。四组候选之外另有 `steady_samples`（跨月自然抽样），并兼容英文情绪/主题信号，纯理性术语或英文用户不会四组全空。更正和反驳按已有记录核对，不随取材区间截断。先读 `guardrails`，再按[写信协议](review-session-protocol.md)核实每条原话和反例。`review pack` 另用于回头核对约定。
+- `pack` 若发现 `<数据根>/imports/web-notes/` 下有有效补充文档，会先遵守 `privacy/exclude.json` 与脱敏清单，单独放进 `web_supplements` 板块和覆盖概览 `web_notes_count` / `web_platforms` / `web_life_summary`；带日期的事件按当前 `effective_range` 过滤，无法确定年份的条目放进 `undated_events` 并在事件里标明，`skipped` 是 `[{"file": ..., "reason": ...}]` 结构化数组。其证据等级固定标注为「网页助手补充记述（供拼齐生活那一面，引用时须注明来源平台，不可用「」当直采原话）」，是第三方 AI 转述，绝不写入 `user_messages.jsonl`，也不能冒充逐字原话。
+- `verify` 和 `save` 都要标题、有效的写信日期和非空正文。`--body "正文"` 与 `--body-file <path|->` 必选其一。后者读 UTF-8 文件或用 `-` 读标准输入，接受 BOM，统一换行符。多段长信优先用文件或标准输入，避免 Windows 等终端转义或截断。`pack` 和 `verify` 可加 `--json`，`save` 不支持。
+- `verify` 和 `save` 都支持可选 `--year` 或 `--from/--to`（不能混用）：若锚点对应的原话日期超出指定范围，会报出清晰问题；锚点原话缺日期、无法确认是否在范围内时也明确报错，不放行。`save` 在传入范围时把可选 `scope` 写入来信记录，之后 `verify_saved_letters()` 与自检会自动沿用该范围复验；省略 `--kind` 时保留按 `stage` 处理的向后兼容，并打印一行提示提醒年度信须显式加 `--kind annual`。
+- `--kind annual` 要求正文至少有一处用 `「…」` 标出的直接引文，括号成对且不能嵌套。每处引文须有对应的 `--anchor "原话|msg_id"`，每条锚点的原话须在正文出现，并逐字匹配可见用户消息中的连续片段。不要把外层引号写进锚点。重复引文可共用同一出处，有多条出处就重复传参。编号支持别名解析，不能拿 AI 回复充当用户原话。
+- `verify` 返回 `warnings`（不阻断合法引用，但必须复读整句）：原话中被截取词组前 8 字内有明显否定词（还没/没有/并未/不想/放弃/拒绝/别/不要等）而信正文紧邻前 8 字没有对应否定语境时提醒防断章取义；正文出现除 `「」` 之外疑似直接引语的中文双引号 `“…”`（长度 ≥ 6）时提醒核查是否漏标出处或把转述写成原话。逐字核验与否定判断仍基于原文，但所有返回给用户的 `warnings`、报错摘要、附近原文和展示引文（含 `--json` 与 CLI 文本输出）都会统一过隐私脱敏清洗，不会泄漏 `privacy/redact.txt` / `redact_list.json` 中的敏感词。
+- `--kind stage` 供跨周期验账的阶段来信使用，也是省略 `--kind` 时的默认值（省略时会打提示）。阶段信允许不传锚点，传入的每一条仍须能核对原话。不可把验不过的年度信改成阶段信。核验失败先改稿重验，核验成功只回纯文本，不会自动收藏。
+- `web-prompt` 只读输出一份可直接复制给任何网页 AI 助手（豆包 / DeepSeek / Gemini / Kimi / 元宝 / Grok / ChatGPT / Claude 等）的提示词，支持 `.md` / `.json` / `.txt` 文档，标头字段按单行严格解析，并写明严禁编造、诚实留空；stdout 提示词正文不含本机绝对保存路径，保存目录只由 CLI 在 stderr 和 `--help` 里说明，避免把本机用户名和路径粘给第三方网站；`--save <path>` 可把提示词另存文件。生成的文档保存到 `<数据根>/imports/web-notes/`，详见[网页版助手记忆接入](web-memory-import.md)。
+
+### 当次读完点头，才保存对应的那一封
+
+```text
+python scripts/wm.py letter save --kind annual --title "信题" --date YYYY-MM-DD --body-file <path|-> [--year YYYY | --from YYYY-MM-DD --to YYYY-MM-DD] --anchor "原话|msg_id" [--anchor "另一句原话|msg_id"]
+python scripts/wm.py letter save --kind stage --title "信题" --date YYYY-MM-DD --body-file <path|-> [--anchor "原话|msg_id"]
+```
+
+年度信须沿用通过核验的标题、日期、正文和全部出处。`save` 会再次核验年度信。两类信都保存在 `data/letters_inbox.jsonl`，可选字段 `kind` 取 `annual` 或 `stage`，旧记录缺此字段时按 `stage` 读。绝不写进公开名片，不提供私人来信外发图。
+
+`python scripts/render.py desk` 更新离线页，`python scripts/wm.py open` 打开本机版。只要有可见收藏，行动首屏就显示「读收藏的信」及封数，点开直达复盘的「阶段来信」标签，用精装信纸排版。离线页仍含私信，更新信箱后要重新生成；本机版和离线版弹窗顶部的来源工具/日期来自每个锚点尽力补齐的 `tool`、`date`、`date_confidence` 字段。
+
+收藏后运行 `python scripts/self_check.py --strict --scope letter`。检查数据目录、隐私规则、非空可见语料和全部未移出的来信（有保存 `scope` 的信按该范围复验），并分别统计年度长信与阶段来信数量；只有阶段信没有年度信时会明确提醒，加 `--require-annual` 则强制要求至少一封年度长信。空信箱或任何一封核验失败都会报错。有离线页就检查页面，且会先确认 `DESK_DATA` 是对象，再把页内嵌的未移出信件与当前 `letters_inbox.jsonl` 可见信件逐封比对脱敏后的 `(title, date, body)`，不只是比封数，改完信箱忘了重跑 `render.py all`、塞占位信或替换成旧信都会直接失败；缺页默认警告并跳过。加 `--web` 会额外检查浏览器加载，此时缺页会失败。这个范围不要求先写完整报告。
+
+### 查看、移出、恢复或反驳
 
 ```text
 python scripts/wm.py letter list [--all]
-python scripts/wm.py letter save --title "来信标题" --date YYYY-MM-DD --body "信件正文" [--anchor "逐字原话|msg_id"]...
 python scripts/wm.py letter remove <letter_id>
 python scripts/wm.py letter restore <letter_id>
 python scripts/wm.py letter rebut <letter_id> --quote "要反驳的话" --note "你的看法"
 ```
 
-- `save`：标题、日期、正文必填；`--anchor` 可多次，格式 `逐字原话|msg_id`，原话必须真实可见、`msg_id` 必须可解析（支持别名），否则拒绝保存。保存后私信会出现在复盘页「阶段来信」章节，仅本机可见。
-- `list [--all]`：默认只看在信箱里的信，`--all` 连已移出的历史一起看；会展示信件正文、锚点原话与反驳记录。
-- `remove` 移出信箱（存档不删），`restore` 恢复；`rebut` 给某句判断记下用户的看法（只保存在这封信里）。
-- **绝不写入公开名片、公开导出或任何对外内容**；公开名片场景永远不读 `letters_inbox.jsonl`。
+`list` 默认只看未移出的可见来信，`--all` 加上移出的历史，仍遵守来源排除。`remove` 保留记录，`restore` 恢复。`rebut` 只在该信下记录用户的看法，不改原文，也不自动记成已确认的事实。
 
 ---
 
@@ -365,7 +394,7 @@ python scripts/wm.py progress / progress start / progress done <步骤> [--note 
 
 ## 写完之后
 
-1. 当场简洁回复"记下了：XXX"或"划掉了：XXX"，方便用户确认；封存单写后告诉用户存了什么、哪天到期，方向验真卡写后告诉用户押到哪天、什么算走对、什么算该撤；阶段来信收藏后告诉用户已存入私人信箱，可随时移出或记下看法。
+1. 当场简洁回复"记下了：XXX"或"划掉了：XXX"，方便用户确认；封存单写后告诉用户存了什么、哪天到期，方向验真卡写后告诉用户押到哪天、什么算走对、什么算该撤；来信收藏后告诉用户已存入私人信箱，可随时移出或记下看法。
 2. 账本文件若被检测出损坏 JSON 行，立刻停手报错，不静默吞行。
 3. 如果刚在项目目录创建了 `.wordmirror/promises.jsonl`，提醒用户在项目 `.gitignore` 加一行 `.wordmirror/`。
 4. 任何写入都只在用户明确确认后进行；未授权只在本轮更正，不改本机记录。

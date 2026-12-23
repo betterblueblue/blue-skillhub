@@ -11,13 +11,14 @@ from pathlib import Path
 
 import _common as common
 from _privacy import Privacy, RedactionError, redact_text, scan_privacy
-from _registry import norm_agent
+from _registry import display_name, norm_agent
 
 
 SCENES = {'general': '通用习惯', 'coding': '编程偏好', 'writing': '写作风格', 'public': '公开名片'}
 PRIVATE = tuple(k for k in SCENES if k != 'public')
 MEMORY = 'memory_cards.json'
 LETTERS = 'letters_inbox.jsonl'
+LETTER_KINDS = ('annual', 'stage')
 REPORT = 'report_evidence.json'
 _EXTRA = re.compile(
     r'(?<!\d)(?:\d{17}[\dXx]|\d{15})(?!\d)'
@@ -494,7 +495,10 @@ def _read_letters(home):
     seen, ops = set(), set()
 
     def validate(row):
-        _fields(row, 'letter_id title date body anchors rebuttals archived saved_at op_id ops', '阶段来信')
+        _fields(row, 'letter_id title date body anchors rebuttals archived saved_at op_id ops', '来信', 'kind scope')
+        _require(row.setdefault('kind', 'stage') in LETTER_KINDS, '来信类型只能是 annual 或 stage。')
+        if 'scope' in row:
+            _validate_scope(row['scope'])
         for k in ('letter_id', 'title', 'body', 'op_id'):
             _text(row[k], k)
         _require(common.valid_date(row['date']) and type(row['archived']) is bool, '来信日期或移出状态有误。')
@@ -517,14 +521,45 @@ def _read_letters(home):
     return common.read_ledger(Path(home) / 'data' / LETTERS, validate=validate)
 
 
-def _letter_view(row, policy, index):
+def _anchor_meta(index, msg_id):
+    """尽力补齐锚点对应的工具、日期和日期精度，旧信或无法定位时返回空串。"""
+    blank = dict(tool='', date='', date_confidence='')
+    if index is None or not isinstance(msg_id, str) or not msg_id:
+        return blank
+    try:
+        if index.error(msg_id):
+            return blank
+        row = index.by_id.get(index.resolve(msg_id))
+    except Exception:
+        return blank
+    if not isinstance(row, dict):
+        return blank
+    agent = row.get('agent') or row.get('source') or ''
+    return dict(tool=display_name(agent) if agent else '',
+                date=common.effective_local_date(row) or str(row.get('date') or ''),
+                date_confidence=str(row.get('date_confidence') or ''))
+
+
+def _letter_view(row, policy, index, resolved_anchors=None):
     result = {k: v for k, v in row.items() if k not in ('ops', 'anchors')}
+    if resolved_anchors is not None:
+        anchors = []
+        for anchor in resolved_anchors:
+            item = dict(anchor)
+            meta = _anchor_meta(index, item.get('msg_id'))
+            for key, value in meta.items():
+                item.setdefault(key, value)
+                if not item.get(key):
+                    item[key] = value
+            anchors.append(item)
+        return policy.clean(dict(result, anchors=anchors))
     result['anchors'] = []
     for anchor in row['anchors']:
         mid = anchor['msg_id']
         found = not index.error(mid)
+        meta = _anchor_meta(index, mid) if found else dict(tool='', date='', date_confidence='')
         result['anchors'].append(dict(anchor, resolved=found, resolved_msg_id=index.resolve(mid) if found else '',
-                                      quote=anchor['quote'] if found else '暂时无法定位这条原话。'))
+                                      quote=anchor['quote'] if found else '暂时无法定位这条原话。', **meta))
     return policy.clean(result)
 
 
@@ -536,6 +571,247 @@ def _hidden_letter(row, index):
     text = _compact('\n'.join([row['title'], row['body'], *(r['quote'] + r['note'] for r in row['rebuttals'])]))
     quotes = re.findall(r'[「“"]([^」”"]+)[」”"]', text)
     return any(msg and (msg in text or any(q in msg for q in quotes)) for msg in index.excluded)
+
+
+def _letter_text(text):
+    # 年度信只统一换行符和首尾空白，保留原话里的空格和标点。
+    return text.replace('\r\n', '\n').strip()
+
+
+_NEGATION_RE = re.compile(
+    r'还没|尚未|没有|并未|未曾|从未|从没|不想|不愿|不要|不再|不打算|不准备|不能|不会|不敢|'
+    r'(?<!差)不(?!错|少|久|断|同|管|如|仅|但|过|然|停|知|觉)|'
+    r'没(?!想到|想|料到|准|错|关系|问题|多久)|放弃|拒绝|否认|并非|不是|算了|停止|取消|'
+    r'(?<![特分区级类性告识])别(?!人)')
+
+
+def _normalize_verify_range(year=None, date_from=None, date_to=None):
+    """校验并返回 (from, to) 日期范围；未传范围时返回 (None, None)。"""
+    if year is not None:
+        if date_from is not None or date_to is not None:
+            raise ValueError('年份（--year）与起止日期（--from/--to）不能同时填写。')
+        if isinstance(year, bool):
+            raise ValueError('年份请用四位数字，例如 2025。')
+        if isinstance(year, int):
+            value = year
+        elif isinstance(year, str) and re.fullmatch(r'\d{4}', year.strip()):
+            value = int(year.strip())
+        else:
+            raise ValueError('年份请用四位数字，例如 2025。')
+        if not 1000 <= value <= 9999:
+            raise ValueError('年份请用四位数字，例如 2025。')
+        return f'{value:04d}-01-01', f'{value:04d}-12-31'
+    if isinstance(date_from, dt.datetime):
+        date_from = date_from.date()
+    if isinstance(date_to, dt.datetime):
+        date_to = date_to.date()
+    if isinstance(date_from, dt.date):
+        date_from = date_from.isoformat()
+    if isinstance(date_to, dt.date):
+        date_to = date_to.isoformat()
+    for label, value in (('开始日期', date_from), ('结束日期', date_to)):
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value)
+                                  or not common.valid_date(value)):
+            raise ValueError(f'{label}请用有效日期，格式为 YYYY-MM-DD。')
+    if date_from and date_to and date_from > date_to:
+        raise ValueError('开始日期不能晚于结束日期。')
+    return date_from, date_to
+
+
+def _validate_scope(scope):
+    """校验来信保存的取材范围 scope，只允许 year 或 from/to 两种写法。"""
+    _require(isinstance(scope, dict) and scope and set(scope) <= {'year', 'from', 'to'},
+             '来信取材范围 scope 格式有误。')
+    if 'year' in scope:
+        _require('from' not in scope and 'to' not in scope, '来信取材范围 scope 格式有误。')
+        _normalize_verify_range(year=scope['year'])
+    else:
+        _require(any(scope.get(key) is not None for key in ('from', 'to')),
+                 '来信取材范围 scope 格式有误。')
+        _normalize_verify_range(date_from=scope.get('from'), date_to=scope.get('to'))
+
+
+def _scope_from_fields(fields):
+    """从 year/from/to 生成可保存的规范 scope；没传范围返回 None。"""
+    if not any(fields.get(key) is not None for key in ('year', 'date_from', 'date_to')):
+        return None
+    range_from, range_to = _normalize_verify_range(
+        fields.get('year'), fields.get('date_from'), fields.get('date_to'))
+    if fields.get('year') is not None:
+        return {'year': int(range_from[:4])}
+    scope = {}
+    if fields.get('date_from') is not None:
+        scope['from'] = range_from
+    if fields.get('date_to') is not None:
+        scope['to'] = range_to
+    return scope
+
+
+def _scope_kwargs(row):
+    """读取旧/新来信保存的 scope，交给 _verify_letter 复验；旧信缺该字段返回空 kwargs。"""
+    scope = row.get('scope')
+    if not isinstance(scope, dict):
+        return {}
+    if 'year' in scope:
+        return {'year': scope['year']}
+    return {'date_from': scope.get('from'), 'date_to': scope.get('to')}
+
+
+def _negation_warnings(body, valid_anchors, index):
+    warnings = []
+    seen = set()
+    for n, (anchor, key) in enumerate(valid_anchors, 1):
+        try:
+            source = _letter_text(index.by_id[key]['msg'])
+        except (KeyError, TypeError, AttributeError):
+            continue
+        quote = _letter_text(anchor['quote'])
+        src_at = source.find(quote)
+        if src_at < 0:
+            continue
+        source_before = source[max(0, src_at - 8):src_at]
+        src_hit = _NEGATION_RE.search(source_before)
+        if not src_hit:
+            continue
+        occurrences = []
+        start = 0
+        while True:
+            at = body.find(quote, start)
+            if at < 0:
+                break
+            occurrences.append(at)
+            start = at + max(1, len(quote))
+        if any(_NEGATION_RE.search(body[max(0, at - 8):at]) for at in occurrences):
+            continue
+        marker = (anchor['msg_id'], quote)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        around = source[max(0, src_at - 12):min(len(source), src_at + len(quote) + 12)]
+        warnings.append(
+            f'第{n}条原话（msg_id={anchor["msg_id"]}）在原文里紧邻否定词“{src_hit.group(0)}”，'
+            f'信里引用时前 8 字没有带上对应的否定语境，请复读整句确认没有断章取义：原文附近“{around}”。')
+    return warnings
+
+
+def _double_quote_warnings(body):
+    warnings = []
+    for match in re.finditer(r'“([^“”]{6,})”', body):
+        snippet = match.group(1).strip()
+        if len(snippet) >= 6:
+            warnings.append(
+                f'正文里出现中文双引号引语“{snippet[:40]}”，直接引文应统一用「」并登记原话出处，'
+                '请核查是否漏标出处，或是否把转述写成了原话。')
+    return warnings
+
+
+def _verify_letter(row, index, *, year=None, date_from=None, date_to=None, policy=None):
+    kind = row['kind']
+    range_from, range_to = _normalize_verify_range(year, date_from, date_to)
+    errors, warnings, resolved, valid = [], [], [], []
+    valid_candidates = []
+    if kind not in LETTER_KINDS:
+        errors.append('来信类型只能是 annual 或 stage。')
+    for key, label in (('title', '来信标题'), ('body', '来信正文')):
+        if not isinstance(row[key], str) or not row[key].strip():
+            errors.append(f'{label}必须是非空文字。')
+    if not common.valid_date(row['date']):
+        errors.append('来信日期请用有效的 YYYY-MM-DD。')
+    title = row['title'] if isinstance(row['title'], str) else ''
+    body = _letter_text(row['body']) if isinstance(row['body'], str) else ''
+    quotes = [_letter_text(q) for q in re.findall(r'「([^「」]*)」', body)]
+    if kind == 'annual':
+        if len(quotes) != body.count('「') or len(quotes) != body.count('」'):
+            errors.append('正文中的「」必须成对使用，不能嵌套。')
+        if not any(quotes):
+            errors.append('年度来信至少需要一处用「」标出的直接引文。')
+
+    anchors = row['anchors']
+    if not isinstance(anchors, list):
+        errors.append('原话出处必须是列表。')
+        anchors = []
+    matched = set()
+    for n, anchor in enumerate(anchors, 1):
+        try:
+            _anchors([anchor])
+            valid.append(anchor)
+            mid = anchor['msg_id']
+            quote = _letter_text(anchor['quote'])
+            if kind == 'annual':
+                if quote not in body:
+                    errors.append(f'第{n}条原话出处的引文没有出现在正文中。')
+                index.check(mid)
+                key = index.resolve(mid)
+                _require(not key.startswith('a_'), '不能引用 AI 回复作为用户原话。')
+                _require(quote in _letter_text(index.by_id[key]['msg']), '引文与用户原话不逐字匹配。')
+            else:
+                index.check_anchor(anchor)
+                key = index.resolve(mid)
+            matched.add(quote)
+            source_row = index.by_id[key] if index is not None else None
+            day = common.effective_local_date(source_row) if isinstance(source_row, dict) else ''
+            if range_from or range_to:
+                scope_label = f'{range_from or "最早"} 至 {range_to or "最新"}'
+                if not common.valid_date(day):
+                    errors.append(
+                        f'第{n}条原话出处无法确认日期，不能确认是否在指定范围 {scope_label} 内。')
+                elif (range_from and day < range_from) or (range_to and day > range_to):
+                    errors.append(
+                        f'第{n}条原话出处超出指定范围：原话日期 {day} 不在 {scope_label} 内。')
+            valid_candidates.append((n, anchor, key))
+            resolved.append(dict(anchor, resolved=True, resolved_msg_id=key, **_anchor_meta(index, mid)))
+        except ValueError as exc:
+            errors.append(f'第{n}条原话出处有误，{exc}')
+    if kind == 'annual':
+        # 一条有效出处可以覆盖多次相同的直接引文，顺序不影响核验。
+        for n, quote in enumerate(quotes, 1):
+            if quote not in matched:
+                errors.append(f'正文第{n}处引文没有对应的有效原话出处。')
+    if _hidden_letter(dict(row, title=title, body=body, anchors=valid), index):
+        errors.append('来信来源已排除或无法核实，已暂隐。')
+        resolved = []
+    # 风险提醒不阻断合法引用：否定语境缺失和中文双引号引语都请写信人复读核查。
+    if index is not None and valid_candidates:
+        warnings.extend(_negation_warnings(body, [(anchor, key) for _, anchor, key in valid_candidates], index))
+    warnings.extend(_double_quote_warnings(body))
+    if policy is None and index is not None:
+        policy = getattr(index, 'policy', None)
+    if policy is not None:
+        # 核验与否定语境判断仍基于原文；返回给用户的内容统一脱敏，避免泄漏敏感词。
+        errors = policy.clean(errors)
+        warnings = policy.clean(warnings)
+        resolved = policy.clean(resolved)
+    return dict(ok=not errors, kind=kind if isinstance(kind, str) else '', errors=errors, warnings=warnings,
+                quote_count=len(quotes), resolved_anchors=resolved)
+
+
+def verify_letter(home, *, title, date, body, anchors=None, kind='stage', year=None, date_from=None, date_to=None) -> dict:
+    row = dict(title=title, date=date, body=body, anchors=[] if anchors is None else anchors,
+               kind=kind, rebuttals=[])
+    policy = _policy(Path(home) / 'data')
+    index = Sources(home, policy) if policy.restricted or row['anchors'] else None
+    return _verify_letter(row, index, year=year, date_from=date_from, date_to=date_to, policy=policy)
+
+
+def verify_saved_letters(home) -> list[dict]:
+    rows = [row for row in _read_letters(home) if not row['archived']]
+    if not rows:
+        return []
+    policy = _policy(Path(home) / 'data')
+    index = Sources(home, policy) if policy.restricted or any(r['anchors'] for r in rows) else None
+    return [dict(_verify_letter(row, index, policy=policy, **_scope_kwargs(row)), letter_id=row['letter_id'])
+            for row in rows]
+
+
+def count_visible_letters(home) -> int:
+    rows = [row for row in _read_letters(home) if not row['archived']]
+    if not rows:
+        return 0
+    policy = _policy(Path(home) / 'data')
+    if not policy.restricted:
+        return len(rows)
+    index = Sources(home, policy)
+    return sum(not _hidden_letter(row, index) for row in rows)
 
 
 def list_letters(home, include_archived=False):
@@ -551,11 +827,24 @@ def apply_letter_action(home, fields):
     op = _text(fields.get('op_id'), '操作编号')
     action = _text(fields.get('action'), '操作')
     _require(action in ('save', 'remove', 'restore', 'rebut'), '没有这个来信操作。')
+    kind = fields.get('kind', 'stage')
+    _require(kind in LETTER_KINDS, '来信类型只能是 annual 或 stage。')
     path = Path(home) / 'data' / LETTERS
-    sig = _signature(fields)
+    # 旧版阶段信的操作签名没有 kind，补写默认值后重试仍算同一次操作。
+    sig = _signature({k: v for k, v in fields.items() if k != 'kind' or kind != 'stage'})
     with common.file_lock(path):
         rows = _read_letters(home)
         policy = _policy(path.parent)
+        resolved = None
+        has_range = any(fields.get(key) is not None for key in ('year', 'date_from', 'date_to'))
+        scope = _scope_from_fields(fields) if has_range else None
+        if action == 'save' and (kind == 'annual' or has_range):
+            result = verify_letter(home, title=fields.get('title'), date=fields.get('date'),
+                                   body=fields.get('body'), anchors=fields.get('anchors'), kind=kind,
+                                   year=fields.get('year'), date_from=fields.get('date_from'),
+                                   date_to=fields.get('date_to'))
+            _require(result['ok'], ' '.join(result['errors']))
+            resolved = result['resolved_anchors'] if kind == 'annual' else None
         row = next((r for r in rows if op in r['ops']), None)
         replay = row is not None
         if replay:
@@ -563,9 +852,11 @@ def apply_letter_action(home, fields):
         elif action == 'save':
             _require(common.valid_date(fields.get('date')), '来信日期请用 YYYY-MM-DD。')
             row = dict(letter_id='letter-' + uuid.uuid4().hex, title=_text(fields.get('title'), '来信标题'),
-                       date=fields['date'], body=_text(fields.get('body'), '来信正文'),
+                       date=fields['date'], body=_text(fields.get('body'), '来信正文'), kind=kind,
                        anchors=_anchors(fields.get('anchors', [])), rebuttals=[], archived=False,
                        saved_at=_now(), op_id=op, ops={})
+            if scope is not None:
+                row['scope'] = scope
             rows.append(row)
         else:
             key = _text(fields.get('letter_id'), '来信编号')
@@ -577,21 +868,31 @@ def apply_letter_action(home, fields):
                                              note=_text(fields.get('note'), '你的看法'), created_at=_now()))
             else:
                 row['archived'] = action == 'remove'
-        index = Sources(home, policy) if policy.restricted or row['anchors'] else None
-        _require(not _hidden_letter(row, index), '来信来源已排除或无法核实，已暂隐。')
+        index = None
+        if resolved is None or replay:
+            index = Sources(home, policy) if policy.restricted or row['anchors'] else None
+            _require(not _hidden_letter(row, index), '来信来源已排除或无法核实，已暂隐。')
         if not replay:
-            if action == 'save':
+            if action == 'save' and kind == 'stage':
                 for anchor in row['anchors']:
                     index.check_anchor(anchor)
             row['ops'][op] = sig
             common.atomic_write_jsonl(path, rows)
-        return _letter_view(row, policy, index)
+        return _letter_view(row, policy, index, resolved)
 
 
-def save_letter(home, title, date, body, anchors=None, *, op_id=None):
-    return apply_letter_action(home, dict(action='save', title=title, date=date, body=body,
-                                          anchors=[] if anchors is None else anchors,
-                                          op_id=uuid.uuid4().hex if op_id is None else op_id))
+def save_letter(home, title, date, body, anchors=None, *, kind='stage', op_id=None,
+                year=None, date_from=None, date_to=None):
+    fields = dict(action='save', title=title, date=date, body=body, kind=kind,
+                  anchors=[] if anchors is None else anchors,
+                  op_id=uuid.uuid4().hex if op_id is None else op_id)
+    if year is not None:
+        fields['year'] = year
+    if date_from is not None:
+        fields['date_from'] = date_from
+    if date_to is not None:
+        fields['date_to'] = date_to
+    return apply_letter_action(home, fields)
 
 
 def set_letter_archived(home, letter_id, archived, *, op_id=None):

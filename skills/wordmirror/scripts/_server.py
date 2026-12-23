@@ -32,7 +32,7 @@ _locks = WeakValueDictionary()
 _lock_guard = threading.Lock()
 
 
-_DESK_FILES = ('corpus_dedup.jsonl', 'corpus_all.jsonl', 'user_messages.jsonl', 'msg_id_aliases.json',
+_DESK_FILES = (memory.LETTERS, 'corpus_dedup.jsonl', 'corpus_all.jsonl', 'user_messages.jsonl', 'msg_id_aliases.json',
                chronicle.OVERRIDES, chronicle.STATE, 'ai_messages.jsonl', 'stats_agents.json', 'themes.json',
                'theme_links.jsonl', actions.BETS, actions.FREEZES, 'promises.jsonl', 'user_writebacks.jsonl',
                'profile/lines.md', 'profile/note.md', 'profile/insights.jsonl', 'profile/ai-eyes.md',
@@ -93,6 +93,7 @@ class _Server(ThreadingHTTPServer):
                 return self.window_cache[2]
             payload = desk.build_desk_data(self.data_dir.parent, period, self.project_dir,
                                            date_from=date_from, date_to=date_to, preloaded=self.prepared(stamp))
+            payload['letter_count'] = memory.count_visible_letters(self.data_dir.parent)
             if stamp == _fingerprint(self.desk_paths):
                 self.window_cache = stamp, key, payload
                 return payload
@@ -107,6 +108,7 @@ class _Server(ThreadingHTTPServer):
             for _ in range(2):
                 data = desk.build_desk_data(self.data_dir.parent, period, self.project_dir, include_offline_snapshots=True,
                                             preloaded=self.prepared(stamp))
+                data['letter_count'] = memory.count_visible_letters(self.data_dir.parent)
                 current = _fingerprint(self.desk_paths)
                 if current == stamp:
                     break
@@ -314,8 +316,17 @@ class _Handler(BaseHTTPRequestHandler):
             scene = params.get('scene', '')
             markdown = memory.export_memory_markdown(data.parent, scene)
             return self._send(dict(markdown=markdown, filename=f'wordmirror-{scene}.md'))
+        if path == '/api/mail-preview':
+            letters = memory.list_letters(data.parent)
+            latest = letters[0] if letters else {}
+            preview = dict(count=len(letters), title=latest.get('title', ''), date=latest.get('date', ''))
+            if params.get('cover') == '1':
+                tools = {a['tool'] for a in latest.get('anchors', []) if a.get('resolved') and a.get('tool')}
+                preview.update(kind=latest.get('kind', ''), tool_count=len(tools))
+            return self._send(preview)
         if path == '/api/letters':
-            return self._send(dict(letters=memory.list_letters(data.parent, params.get('include_archived') == '1')))
+            # 与离线副本共用信件、原话日期精度及网页补充文档的可见范围。
+            return self._send(render.letter_view(data.parent, params.get('include_archived') == '1'))
         if path == '/api/report':
             return self._send(self.server.review_payload('report'))
         if path == '/api/perspectives':
@@ -341,7 +352,8 @@ class _Handler(BaseHTTPRequestHandler):
             rows = desk.fetch_context(data, params.get('sid', ''), params.get('date', ''), params.get('agent', ''),
                                       params.get('msg_id', ''), params.get('around', 10), warnings=warnings)
             note = next((r['note'] for r in rows if r.get('note')), '')
-            return self._send(dict(messages=rows, note=note, meta=dict(warnings=warnings)))
+            return self._send(dict(messages=rows, note=note, order_uncertain=any(r.get('order_uncertain') is True for r in rows),
+                                   meta=dict(warnings=warnings)))
         self._error(404, '找不到这个页面。')
 
     def _submit(self, path):
@@ -373,6 +385,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.server.public_ops[op] = signature
             else:
                 result = _post(path, self.server.data_dir, self.server.project_dir, fields)
+                if path == '/api/letters':
+                    result['letter_count'] = memory.count_visible_letters(self.server.data_dir.parent)
             if result is not None and path not in ('/api/gate', '/api/gate/check'):
                 self.server.desk_cache = self.server.window_cache = self.server.prepared_stamp = None
         if result is None:

@@ -1,6 +1,8 @@
 """组装行动与复盘单页。实时页面只带本期数据，离线文件只带脱敏的展示内容。"""
 import argparse
+import base64
 from collections import defaultdict
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -8,6 +10,7 @@ from pathlib import Path
 import _chronicle as chronicle
 import _common as common
 import _desk as desk
+import _letter_pack as letter_pack
 import _memory as memory
 import _registry
 
@@ -609,6 +612,42 @@ def write_lines_index():
         path.unlink()
 
 
+def letter_view(home, include_archived=False):
+    """信箱和离线页共用同一份可见范围，不带出原话全文、会话名或文件名。"""
+    letters = memory.list_letters(home, include_archived)
+    coverage = {}
+    if not letters:
+        return dict(letters=[], letter_coverage=coverage)
+    # 信件自身的出处由 list_letters 核验并脱敏。这里只统计当前可见记录的覆盖范围。
+    sources = memory.Sources(home)
+    names, months = set(), set()
+    first = last = ''
+    estimated = 0
+    for row in sources.visible:
+        day = common.effective_local_date(row) or row.get('date')
+        if not common.valid_date(day):
+            continue
+        agent = row.get('agent') or row.get('source') or ''
+        tool = AGENT_NAMES.get(_resolve_agent_id(agent), agent)
+        if tool:
+            names.add(tool)
+        first = min(first or day, day)
+        last = max(last, day)
+        months.add(int(day[:4]) * 12 + int(day[5:7]))
+        confidence = row.get('date_confidence') or ''
+        estimated += bool(confidence) and confidence != 'exact'
+    if names:
+        coverage.update(source_count=len(names), sources=sources.policy.clean(sorted(names)))
+    if months:
+        coverage.update(start=first, end=last, estimated_dates=estimated,
+                        missing_months=max(months) - min(months) + 1 - len(months))
+    notes = Path(home) / 'imports/web-notes'
+    if notes.is_dir() and not letter_pack._web_notes_excluded(sources.policy, folder=notes):
+        coverage['documents'] = sum(1 for path in letter_pack._web_note_paths(notes)
+                                    if not letter_pack._web_notes_excluded(sources.policy, path=path))
+    return dict(letters=letters, letter_coverage=coverage)
+
+
 def _offline(home, report=None):
     # 只留近期事项和有代表性的节点，不把整本原话或会话标识复制进网页。
     review = chronicle.get_chronicle_view(home)
@@ -631,7 +670,7 @@ def _offline(home, report=None):
         if profile['message_count'] < 3:
             profile['quote'] = ''
     return dict(chronicle=review, perspectives=perspectives, memory=memory.get_memory_view(home),
-                letters=memory.list_letters(home), report=report if report is not None else report_view(home))
+                report=report if report is not None else report_view(home), **letter_view(home))
 
 
 def report_view(home):
@@ -647,7 +686,7 @@ def _display(value, live):
         return value
     result = {}
     for key, item in value.items():
-        if not live and key == 'id' and 'msg_id' in value:
+        if not live and (key in ('letter_id', 'rebuttal_id') or (key == 'id' and 'msg_id' in value)):
             continue
         if key in ('sid', 'proj', 'msg_fp', 'op_id', 'correction_sig', 'content_hash', 'last_msg_id'):
             continue
@@ -666,19 +705,24 @@ def page_data(data_dir, payload, live, prepared=None):
     data['agents'] = [a['id'] for a in payload['ai_eyes']['agents']]
     data.pop('search_samples', None)
     if live:
+        if 'letter_count' not in data:
+            data['letter_count'] = memory.count_visible_letters(home)
         data['synced_at'] = chronicle._cache(Path(data_dir)).get('watermark', {}).get('synced_at')
     else:
+        data.update(_offline(home, data.get('report')))
+        data['letter_count'] = len(data['letters'])
         data['periods'] = {k: dict(v) if v else v for k, v in payload['offline_snapshots'].items()}
         # 纸面短语已去掉图片标记；离线查原话时保留可见原文，不能把清理后的短语当作原话。
         windows = [data, *(v for v in data['periods'].values() if v)]
         refs = {p['msg_id'] for v in windows for p in v['prep_items']}
         if refs:
-            rows = prepared['rows'] if prepared else desk._corpus(data_dir, policy)
-            originals = {r['msg_id']: policy.clean(r['msg']) for r in rows
-                         if r['msg_id'] in refs and '<img' in r['msg'].lower() and len(r['msg']) <= 600}
+            originals = {}
+            for row in prepared['rows'] if prepared else desk._corpus(data_dir, policy):
+                mid = row['msg_id']
+                if mid in refs and '<img' in row['msg'].lower() and len(row['msg']) <= 600:
+                    originals[mid] = policy.clean(row['msg'])
             for v in windows:
                 v['prep_items'] = [dict(p, full=originals.get(p['msg_id'], p['full'])) for p in v['prep_items']]
-        data.update(_offline(home, data.get('report')))
         data['synced_at'] = data['chronicle']['watermark']['synced_at']
     # 报告只包含展示字段，承诺里的项目名要保留，不能按会话路径删掉。
     report = data.pop('report', None)
@@ -698,13 +742,19 @@ def build_desk_page(data_dir=None, range_id='90d', project_dir=None, *, live=Fal
         payload = desk.build_desk_data(data_dir.parent, range_id, project_dir, include_offline_snapshots=not live,
                                        date_from=date_from, date_to=date_to, preloaded=prepared)
     runtime = (dict(mode='live', headers={'X-WM-Token': token}, exportUrl='/api/export',
-                    fields={'msg_id': 'ref', 'resolved_msg_id': 'resolved_ref', 'msg_ids': 'refs'})
+                    letterKey='letter_id', fields={'msg_id': 'ref', 'resolved_msg_id': 'resolved_ref', 'msg_ids': 'refs'})
                if live else dict(mode='static'))
     shell, styles, *scripts = [(ASSETS / name).read_text(encoding='utf-8') for name in MODULES]
     parts = dict(CSP=CSP if live else CSP.replace("'self'", "'none'"), STYLE=styles,
                  RUNTIME=_json(runtime), DATA=_json(page_data(data_dir, payload, live, prepared)), SCRIPT='\n'.join(scripts))
     # 只替换骨架中的占位符，原话中的同名字段不能触发第二轮替换。
-    return 'html/desk.html', re.sub(r'{{(CSP|STYLE|DATA|RUNTIME|SCRIPT)}}', lambda m: parts[m[1]], shell)
+    page = re.sub(r'{{(CSP|STYLE|DATA|RUNTIME|SCRIPT)}}', lambda m: parts[m[1]], shell)
+    if not live:
+        # 离线版只放行本页这一段脚本。浏览器计算摘要前会把换行统一成 LF。
+        script = page.partition('<script>')[2].partition('</script>')[0].replace('\r\n', '\n')
+        digest = base64.b64encode(hashlib.sha256(script.encode('utf-8')).digest()).decode('ascii')
+        page = page.replace("script-src 'unsafe-inline'", f"script-src 'sha256-{digest}'", 1)
+    return 'html/desk.html', page
 
 
 def main():
